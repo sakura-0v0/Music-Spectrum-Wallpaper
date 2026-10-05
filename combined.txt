@@ -1,0 +1,4333 @@
+== check_maxsize.py ==
+import threading
+
+import win32gui
+import win32api
+import win32con
+import time
+
+
+
+
+def get_monitor_info(hwnd):
+    monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+    return win32api.GetMonitorInfo(monitor)
+
+def is_maximized(hwnd):
+    placement = win32gui.GetWindowPlacement(hwnd)
+    return placement[1] == win32con.SW_MAXIMIZE
+
+
+def is_fullscreen(config, fill_screen_window):
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd:
+        return False
+    title = win32gui.GetWindowText(hwnd)
+    if not title:
+        return False
+    if any((
+            i in title
+            for i in config.configget('exclude_window')
+            if i
+    )):
+        # print(title, 'no check')
+        return False
+    monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+    mi = win32api.GetMonitorInfo(monitor)
+    screen_rect = mi["Monitor"]
+    win_rect = win32gui.GetWindowRect(hwnd)
+    # 计算覆盖度需要超过99%
+    # coverage = (win_rect[2] - win_rect[0]) / (screen_rect[2] - screen_rect[0]) > 0.99
+    # coverage &= (win_rect[3] - win_rect[1]) / (screen_rect[3] - screen_rect[1]) > 0.99
+    coverage = all((
+        (win_rect[0]<= screen_rect[0]),
+        (win_rect[1]<= screen_rect[1]),
+        (win_rect[2]>= screen_rect[2]),
+        (win_rect[3]>= screen_rect[3]),
+    ))
+    if coverage:
+        # print(title,'fun 3')
+        if title not in fill_screen_window:
+            fill_screen_window.append(title)
+        return True
+    return False
+def enum_windows_callback(hwnd, hwnd_list):
+    # 过滤不可见窗口和零尺寸窗口
+    if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowRect(hwnd) != (0,0,0,0):
+        hwnd_list.append(hwnd)
+    return True
+
+def get_all_windows():
+    hwnd_list = []
+    win32gui.EnumWindows(enum_windows_callback, hwnd_list)
+    return hwnd_list
+
+def check_all_windows_state(config, maxsize_window, fill_screen_window):
+    have_maximized = False
+    have_fullscreen = is_fullscreen(config, fill_screen_window)
+    # print('\n0000000000000000000000000000000000000000')
+    for hwnd in get_all_windows():
+        title = win32gui.GetWindowText(hwnd)
+        maximized = is_maximized(hwnd)
+
+        if maximized and title:
+            if any((
+                    i in title
+                    for i in config.configget('exclude_window_maximize')
+                    if i
+            )):
+                # print(title, 'no check')
+                continue
+            if title not in maxsize_window:
+                maxsize_window.append(title)
+            have_maximized = True
+
+    return have_maximized, have_fullscreen
+
+class CheckMaxSize:
+    def __init__(
+            self,
+            config,
+            maxsize_window,
+            fill_screen_window
+    ):
+        self.config = config
+        self.maxsize_window = maxsize_window
+        self.fill_screen_window = fill_screen_window
+        self.state = False
+        self.last_state = False # False: 未检测到，继续运行
+        self.condition = threading.Condition()
+        self.state_lock = threading.Event()
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        try:
+             while True:
+                time.sleep(self.config.configget('screen_detect_time'))
+                config_maximized = self.config.configget('maximized_screen_detect')
+                config_fullscreen = self.config.configget('full_screen_detect')
+                if not config_maximized and not config_fullscreen:
+                    self.state = False
+                    self.state_lock.set()
+                    continue
+                have_maximized, have_fullscreen = check_all_windows_state(
+                    self.config,
+                    self.maxsize_window,
+                    self.fill_screen_window,
+                )
+
+                # 如果启用检测，且有应用全屏、最大化时：
+                maximized = have_maximized and config_maximized
+                fullscreen = have_fullscreen and config_fullscreen
+                # print(maximized, fullscreen)
+                self.state = maximized or fullscreen
+                # print(self.state)
+                if self.state:
+                    self.state_lock.clear()
+                else:
+                    self.state_lock.set()
+        except Exception as e:
+            print(e)
+        finally:
+            self.state_lock.set()
+
+
+    def check_pause(self):
+        """
+        检查是否暂停
+        :return:
+        """
+        if self.state:
+            self.state_lock.wait()
+        return
+
+
+
+
+
+
+
+if __name__ == '__main__':
+    # 轮询示例
+    n = 0
+    check_maxsize = CheckMaxSize()
+    while True:
+        check_maxsize.check_pause()
+        print(f"run{n}")
+        n += 1
+        time.sleep(0.1)
+
+== config.py ==
+import json
+import math
+import multiprocessing
+import os
+
+from get_res import get_res_path
+
+with open(get_res_path('icos/app_info.json'), 'r', encoding='UTF-8') as f:
+    APP_INFO = json.load(f)
+
+APP_NAME = APP_INFO.get('app_name')
+APP_VERSION = APP_INFO.get('version')
+
+DEFAULT_CONFIG = {
+    # 窗口设置(已在系统托盘提供开关)
+    'is_locked':True,
+    'win_top': False,
+    'win_wallpaper': False,
+    'win_wallpaper_full_screen': False,
+    'win_wallpaper_xywh_offset': (0,0,0,0),
+    'win_size': (1000, 450),
+    'win_xy': (),
+
+    # 插帧开关(现在基本上没用了)
+    'hight_fps' : False,# (无需重启)
+    'target_fps' : 170,# (重启)
+    'jump_frame' : 5, # 超过5帧则跳帧(重启)
+
+    # 全屏检测开关
+    'full_screen_detect': True,
+    'maximized_screen_detect': True,
+    'exclude_window': ['Program Manager','Microsoft Text Input Application'],
+    'exclude_window_maximize':[],
+    'screen_detect_time': 3,
+    # 音频采集参数
+    'driver_chunk': 128, # 驱动数据块大小
+    # fft参数
+    'target_fft_size': 4096,
+    'target_fft_fps': 170,
+    # 重采样参数(重启)
+    # 'chunk_a': 1, # FFT大小 = chunk_a * 重采样后的数据块大小(1024)
+    'target_rate' : 48000, # 目标采样率
+    # 'format_num' : 16, # 目标位深度
+
+
+    # FFT前后处理参数(无需重启)
+    'window_beta' : 8, # 0-20 FFT前处理：凯瑟窗口参数
+
+    'use_max_num': 2,
+    'fft_window_size' : 50, # FFT后处理加权平均数窗口长度
+    'alpha' : 0.8, # FFT后加权平均数参数
+    'max_alpha': 0.9, # 瞬态系数
+
+    # 坐标轴参数(重启)
+    'pl_start' : 50, # 坐标轴起始值
+    'pl_end' : 16000, # 坐标轴终止值
+    'log_points' : 130,  # 密度参数，增大值可增加数据点密度
+
+    # 柱状图高度范围(重启)
+    'gradient_max_height': 0.58,
+    'gradient_min_height': 0.28,
+
+    # 柱状图设置(重启)
+    'gradient_color_top':(255, 255, 255, 190),
+    'gradient_color_bottom': (255, 82, 140, 190),
+    'gradient_color':[
+        {"y": 0.00, "color": [255, 233, 233, 190]},
+        {"y": 0.61, "color": [255, 222, 233, 190]},
+        {"y": 0.82, "color": [255, 82 , 140, 190]},
+        {"y": 1.00, "color": [255, 82 , 140, 190]}
+    ],
+    'gradient_width': 0.7,
+
+    # 峰值条设置(重启)
+    'peak_bars_show': True,
+    'peak_bars_color': (255, 255, 255, 150),
+    'peak_bars_width': 0.7,
+    'peak_h': 0.5,  # 峰值条高度
+    'peak_decay_speed_g': 60,  # 峰值条下降速度(无需重启)
+
+    # 小球粒子设置(无需重启)
+    'ball_show': False,
+    'ball_speed' : 0.1,  # 上升速度（像素/帧），越大越快
+    'ball_size' : 6,  # 小球直径
+    'ball_color' : (255, 255, 255, 200),  # 颜色 (R,G,B,Alpha)
+    'emit_threshold' : 0.3,  # 触发阈值，上升幅度高于值预发射
+    'emit_threshold2' : 0.02 , # 触发阈值，上升幅度低于值即发射
+
+}
+
+class Config:
+
+    lock = multiprocessing.Lock()
+    format_float = False
+    pl = [ ] # x坐标轴
+    queues = []# 当配置被修改时，向所有队列发送配置
+
+
+    def __init__(self):
+        self.config = {}
+        self.fname = 'config'
+        for k, v in DEFAULT_CONFIG.items():
+            self.config_add(k, v)
+        self.config_lock = Config.lock
+        self.update_pl()
+
+    def update_config(self):
+        """
+        向所有进程发送更新的配置
+        :return:
+        """
+        for _, get_queue in Config.queues:
+            get_queue.put(self.config)
+
+
+    def _json_save(self):
+        """修改设置(key,value,a)(要修改的项,值,all或1)"""
+        with open(f"{self.fname}.json", 'w', encoding='UTF-8') as f:
+            json.dump(self.config, f, indent=4)
+
+
+
+    def configget(self, key):
+        """获取设置 in:key out:value"""
+        if key == 'all':
+            with open(f"{self.fname}.json", 'r', encoding='UTF-8') as f:
+                self.config = json.load(f)
+            return self.config
+        return self.config[key]
+
+
+
+    def configset(self, key, value):
+        """修改设置"""
+        with self.config_lock:
+            self.config[key] = value
+            self._json_save()
+            self.update_config()
+
+
+    def configreset(self, key):
+        """恢复默认设置"""
+        with self.config_lock:
+            self.config[key] = DEFAULT_CONFIG[key]
+            self._json_save()
+            self.update_config()
+
+
+
+    def config_add(self, key, devalue=None):
+        try:
+            a = self.config[key]
+        except:
+            # print(key, devalue)
+            if os.path.exists(f"{self.fname}.json"):
+                adict = self.configget('all')
+            else:
+                adict = {}
+            adict[key] = devalue
+            with open(f"{self.fname}.json", 'w', encoding='UTF-8') as f:
+                json.dump(adict, f)
+            self.config[key] = devalue
+
+    def update_pl(self):
+        def generate_log_distribution():
+            """生成对数分布参考列表"""
+            log_start = math.log(self.config['pl_start'])
+            log_end = math.log(self.config['pl_end'])
+            step = (log_end - log_start) / (self.config['log_points'] - 1)
+            print(log_start, log_end, step)
+            result = []
+            i = 0
+            while True:
+                num = round(math.exp(log_start + i * step))
+                if num > self.config['pl_end']:
+                    break
+                # print(num)
+                result.append(num)
+                i += 1
+            print(result)
+            return result
+        # 生成对数参考系
+        log_ref = generate_log_distribution()
+        self.pl = log_ref
+
+
+== config_multiprocess.py ==
+# 多进程配置模块
+# 主进程中实例化ConfigProcess，子进程中实例化ConfigProcessTools。
+# 通过双向管道实现子进程对主进程配置文件的读写。
+import multiprocessing
+import threading
+
+from config import Config
+
+
+class ConfigInMainProcessPipe:
+    """
+    config多进程的主进程管道口。
+    每个进程都需要在主进程实例化一个。
+    """
+    def __init__(self, config: Config):
+        """
+        初始化
+        :param config: 主进程中的配置单例
+        """
+        self.config = config
+        self.config_set_queue = multiprocessing.Queue()# 子进程-》主进程
+        self.config_get_queue = multiprocessing.Queue()# 主进程-》子进程
+        # 注册队列
+        #   当config被修改时，向所有进程发送新配置
+        Config.queues.append((
+            self.config_set_queue,
+            self.config_get_queue
+        ))
+
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def get_queues(self):
+        return self.config_set_queue, self.config_get_queue
+
+    def loop(self):
+        while True:
+            msg = self.config_set_queue.get()
+            if msg is None:
+                break
+            args = msg.get("args", [])
+            if msg['call'] == 'configset':
+                self.config.configset(*args)
+            # if msg['call'] == 'configget':
+            #     self.config_get_queue.put(self.config.configget(*args))
+            if msg['call'] == 'configreset':
+                self.config.configreset(*args)
+            if msg['call'] == 'configgetall':
+                self.config_get_queue.put(self.config.config)
+            # 当有进程修改了配置，通知所有进程更新配置
+
+
+
+class ConfigInChildProcessPipe:
+    """
+    在子进程中实例化，与主进程中的ConfigProcess通信。
+    通过传入双向管道实现子进程对配置文件的读写。
+    """
+    def __init__(
+            self,
+            config_set_queue: multiprocessing.Queue,
+            config_get_queue: multiprocessing.Queue,
+    ):
+        """
+        初始化
+        :param config_set_queue: 主进程-》子进程(当config被修改时，接收修改消息)
+        :param config_get_queue: 子进程-》主进程
+        """
+
+        self.config_set_queue = config_set_queue
+        self.config_get_queue = config_get_queue
+        self.config = {}
+        self._init_config()
+        print('success init config process tools')
+        threading.Thread(target=self._update_config_loop, daemon=True).start()
+
+    def _init_config(self):
+        self.config_set_queue.put({
+            'call': 'configgetall',
+        })
+        self.config = self.config_get_queue.get()
+
+    def _update_config_loop(self):
+        """收到更新配置的消息，更新本地配置"""
+        while True:
+            config = self.config_get_queue.get()
+            if config is None:
+                break
+            self.config = config
+
+    def configget(self, key):
+        '''获取设置 in:key out:value'''
+        # self.config_set_queue.put({
+        #     'call': 'configget',
+        #     'args': [key]
+        # })
+        result = self.config.get(key)
+        return result
+
+    def configset(self, key, value):
+        '''修改设置'''
+        self.config_set_queue.put({
+            'call': 'configset',
+            'args': [key, value],
+        })
+
+    def configreset(self, key):
+        '''恢复默认设置'''
+        self.config_set_queue.put({
+            'call': 'configreset',
+            'args': [key],
+        })
+
+
+== config_win.py ==
+import os
+import threading
+import time
+from multiprocessing import Process, Queue
+from typing import Optional
+
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QSlider,
+                             QSpinBox, QDoubleSpinBox, QPushButton, QLabel, QColorDialog,
+                             QSizePolicy, QFrame, QApplication, QScrollArea, QComboBox, QDialog, QInputDialog,
+
+
+                             QMessageBox)
+from PyQt5.QtCore import Qt, pyqtSignal, QTimer
+from PyQt5.QtGui import QColor, QIcon
+
+from config import APP_NAME
+# from qt_material import apply_stylesheet, list_themes
+from config_multiprocess import ConfigInChildProcessPipe, ConfigInMainProcessPipe
+from count_fps import CountFps, CountFpsShare
+from fast_desktop import create_lnk, get_startup_path, get_desktop_path
+from get_res import get_res_path
+import tools
+import config as old_config
+from style import style
+
+RESTART_KEYS = {
+    'jump_frame', 'chunk_a','driver_chunk',
+    'format_num', 'pl_start', 'pl_end', 'log_points', 'gradient_max_height',
+    'gradient_min_height',
+}
+
+
+
+class ConfigWindow(QWidget):
+    restart_required = pyqtSignal()
+    window_activate = pyqtSignal()
+
+    def __init__(
+            self,
+            config,
+            fps_dict,
+            top_win_queue,
+            maxsize_window,
+            fill_screen_window
+    ):
+        super().__init__()
+        self.fps_dict = fps_dict
+        self.config = config
+        self.top_win_queue = top_win_queue
+        self.maxsize_window = maxsize_window
+        self.fill_screen_window = fill_screen_window
+        self.widget_map = {}
+        self.fps_info = []
+
+        self.init_ui()
+        self.setWindowIcon(QIcon(get_res_path("icos/logo.ico")))
+        self.setWindowTitle(f"{old_config.APP_NAME}选项 - v{old_config.APP_VERSION}")
+        self.restart_flag = False
+        self.setMinimumSize(600, 400)
+        # apply_stylesheet(self, theme='light_pink.xml', extra=style)
+
+        self.setStyleSheet(style)
+        self.top_win_thread = threading.Thread(target=self.top_win, daemon=True)
+        self.top_win_thread.start()
+        self.window_activate.connect(self.do_activate)
+
+    def top_win(self):
+        # print('in_process')
+        while True:
+            m = self.top_win_queue.get()
+            # print(m)
+            if m is None:
+                break
+            self.window_activate.emit()
+
+    def do_activate(self):
+        self.activateWindow()
+        self.raise_()
+
+        # print('`b`reak_process')
+
+    def init_ui(self):
+        # 主布局
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        # 滚动区域
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        self.scroll_layout = QVBoxLayout(content)
+
+        # 手动排列配置项
+        self.setup_ui()
+
+
+
+        scroll.setWidget(content)
+        main_layout.addWidget(scroll)
+
+        bottom_container = QWidget()
+        h_layout = QHBoxLayout(bottom_container)
+        h_layout.setContentsMargins(0, 0, 0, 0)
+        # 添加重置按钮
+        reset_btn = QPushButton("恢复默认")
+        reset_btn.setFixedWidth(150)
+        # reset_btn.setFixedSize(200, 22)
+        reset_btn.clicked.connect(self.reset_defaults)
+        h_layout.addWidget(reset_btn)
+
+        self.yzhxe_label = QLabel(f'版本:{old_config.APP_VERSION} by.一只黄小娥 qq wx:1206985031')
+        # self.yzhxe_label.setProperty("class","fps_label")
+        h_layout.addWidget(self.yzhxe_label)
+
+        bottom_fps_container = QWidget()
+        fps_layout = QHBoxLayout(bottom_fps_container)
+
+        fps_layout.addStretch(1)
+        self.create_fps_widget(fps_layout, "Record", "音频采集")
+        self.create_fps_widget(fps_layout, "FFT", "FFT")
+        self.create_fps_widget(fps_layout, "显示", "显示")
+
+        main_layout.addWidget(bottom_container)
+        main_layout.addWidget(bottom_fps_container)
+
+        # 添加定时器
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.update_fps_labels)
+        self.timer.start(1000)  # 每秒更新
+
+    def setup_ui(self):
+        space = 10*' '
+        # 全屏检测
+        self.add_section_title("快速启动")
+        self.create_btn("快捷方式", text = "创建桌面快捷方式",func_ = self.create_desktop_lnk, reset_func_ = None)
+        self.create_btn("开机自启", text = "设置软件开机自启",func_ = self.create_startup_lnk, reset_func_ = self.clear_startup)
+
+        self.add_divider()
+
+        self.add_section_title("暂停检测 - 其他软件全屏、最大化时暂停")
+        self.create_checkbox('maximized_screen_detect', "最大化暂停")
+        self.create_btn_picker('exclude_window_maximize', "最大化排除",text = '设置不检测最大化的窗口' ,func_ = lambda :self.set_exclude_window('exclude_window_maximize'))
+        self.create_checkbox('full_screen_detect', "全屏暂停")
+        self.create_btn_picker('exclude_window', "全屏排除",text = '设置不检测全屏的窗口' ,func_ = lambda :self.set_exclude_window('exclude_window'))
+        self.create_slider_input('screen_detect_time', "轮询间隔(s)", 0.5, 30.0, 0.5)
+        self.add_divider()
+
+        self.add_section_title(f"{space}显示设置")
+
+        self.add_divider()
+        # 坐标轴设置
+        self.add_section_title("坐标轴 - 设置x轴的刻度 (需重启)")
+        self.create_slider_input('pl_start', "起始频率(Hz)",  20, 200, 1)
+        self.create_slider_input('pl_end', "截止频率(Hz)",  8000, 20000, 1)
+        self.create_slider_input('log_points', "标尺密度", 1, 500, 1)
+        self.add_divider()
+
+        # 柱状图设置
+        self.add_section_title("柱状图 - 设置柱状图样式")
+        # self.create_color_picker('gradient_color_top', "渐变颜色顶部")
+        # self.create_color_picker('gradient_color_bottom', "渐变颜色底部")
+        self.create_btn_picker('gradient_color', "渐变色",text = '设置柱状图的渐变色' ,func_ = self.set_gradient_color_window)
+
+        self.create_slider_input('gradient_width', "宽度", 0.1, 1.0, 0.01)
+        self.create_slider_input('gradient_max_height', "最大高度(需重启)", 0.0, 1.0, 0.01)
+        self.create_slider_input('gradient_min_height', "最小高度(需重启)", 0.0, 1.0, 0.01)
+        self.add_divider()
+
+        # 峰值条设置
+        self.add_section_title("峰值指示器")
+        self.create_checkbox('peak_bars_show', "显示")
+        self.create_color_picker('peak_bars_color', "颜色")
+        self.create_slider_input('peak_bars_width', "宽度", 0.1, 10.0, 0.05)
+        self.create_slider_input('peak_h', "高度", 0.01, 5, 0.01)
+        self.create_slider_input('peak_decay_speed_g', "衰减速度", 1, 2000, 1)
+        self.add_divider()
+
+        # 粒子效果
+        self.add_section_title("粒子效果")
+        self.create_checkbox('ball_show', "显示")
+        self.create_color_picker('ball_color', "颜色")
+        self.create_slider_input('ball_size', "直径(px)", 2, 20, 1)
+        self.create_slider_input('ball_speed', "速度(像素/帧)", 0.01, 1.0, 0.01)
+        self.create_slider_input('emit_threshold', "高触发阈值", 0.0, 1.0, 0.005)
+        self.create_slider_input('emit_threshold2', "低触发阈值", 0.0, 1.0, 0.005)
+        self.add_divider()
+        # 插帧设置
+        self.add_section_title("帧生成 (FFT帧数较低时可选启用) - 请参考实际帧率适当提升该项")
+        self.create_checkbox('hight_fps', "启用帧生成")
+        self.create_slider_input('target_fps', "目标帧率", 1, 300, 1)
+        self.create_slider_input('jump_frame', "跳帧(需重启)",  1, 30, 1)
+        self.add_divider()
+
+        self.add_section_title(f"{space}音频处理")
+
+        self.add_divider()
+        # 音频处理
+        self.add_section_title("音频采集 - 数据块越小帧数上限越高")
+        # self.create_slider_input('chunk_a', "FFT倍数(x1024)", 1, 8, 1)
+        self.create_combobox('driver_chunk', "数据块(需重启)",
+                             [2**i for i in range(4, 14)])
+        self.create_combobox('target_rate', "重采样采样率",
+                             [44100, 48000, 96000, 192000])
+        # self.create_combobox('format_num', "位深度", [8, 16, 24, 32], )
+        self.add_divider()
+
+        # FFT参数
+        self.add_section_title("FFT预处理 - 设置FFT预处理参数")
+        self.create_slider_input('window_beta', "凯瑟窗口参数", 0, 20, 1)
+        self.add_divider()
+
+        # fft参数
+        self.add_section_title("FFT参数 - 设置FFT参数")
+        self.create_slider_input('target_fft_fps', "目标帧率",1, 600, 1)
+        self.create_combobox(
+            "target_fft_size", "FFT大小",
+            [2**i for i in range(6, 17)])
+        self.create_slider_input('max_alpha',"瞬态系数",0.0,1.5,0.01)
+
+        self.add_divider()
+
+        self.add_section_title("FFT后处理 - 设置FFT后处理参数")
+        self.create_slider_input('use_max_num', "切换插值法阈值", 1, 1000, 1)
+        self.create_slider_input('fft_window_size', "加权平滑长度", 1, 500, 1)
+        self.create_slider_input('alpha', "加权平滑系数", 0.0, 1.0, 0.01)
+        self.add_divider()
+
+        self.scroll_layout.addStretch()
+
+    def add_section_title(self, text):
+        """添加分组标题"""
+        label = QLabel(text)
+        label.setProperty("class","section_title")
+        self.scroll_layout.addWidget(label)
+
+    def add_divider(self):
+        """添加分割线"""
+        line = QFrame()
+        line.setFrameShape(QFrame.HLine)
+        line.setFrameShadow(QFrame.Sunken)
+        line.setStyleSheet("color: #ddd;")
+        self.scroll_layout.addWidget(line)
+
+    def create_combobox(self, key, name, options):
+        """创建下拉选择框"""
+        container = QWidget()
+        layout = QHBoxLayout(container)
+
+        label = QLabel(self._format_name(key, name))
+        label.setProperty("class", "item")
+
+        combo = NoWheelComboBox()
+        combo.addItems(map(str, options))
+        combo.setCurrentText(str(self.config.configget(key)))
+        combo.currentTextChanged.connect(
+            lambda v: self.update_config(key, int(v)))
+
+        # 重置按钮
+        reset_btn = QPushButton("重置")
+        reset_btn.setFixedWidth(60)
+        reset_btn.clicked.connect(lambda: self.reset_single_item(key, combo))
+
+        layout.addWidget(label)
+        layout.addWidget(combo)
+        layout.addWidget(reset_btn)
+        self.scroll_layout.addWidget(container)
+        self.widget_map[key] = combo
+        return container
+    def create_checkbox(self, key, name):
+        """创建复选框"""
+        value = self.config.configget(key)
+        container = QWidget()
+        layout = QHBoxLayout(container)
+
+        label = QLabel(self._format_name(key, name))
+        label.setProperty("class", "item")
+        checkbox = QCheckBox()
+        checkbox.setChecked(value)
+
+        # 添加重置按钮
+        reset_btn = QPushButton("重置")
+        reset_btn.setFixedWidth(60)
+        reset_btn.clicked.connect(lambda: self.reset_single_item(key, checkbox))
+
+        checkbox.stateChanged.connect(
+            lambda state: self.update_config(key, bool(state)))
+
+        layout.addWidget(label)
+        layout.addWidget(checkbox)
+        layout.addWidget(reset_btn)  # 添加重置按钮到布局
+        self.scroll_layout.addWidget(container)
+        self.widget_map[key] = checkbox
+        return container
+
+    def create_slider_input(self, key, name, min_val, max_val, step):
+        """创建滑块+输入框组合"""
+
+        value = self.config.configget(key)
+        container = QWidget()
+        layout = QHBoxLayout(container)
+
+        # 标签
+        label = QLabel(self._format_name(key, name))
+        label.setProperty("class", "item")
+        layout.addWidget(label)
+
+        # 输入框
+        if isinstance(min_val, int) and isinstance(max_val, int) and isinstance(step, int):
+            input_box = NoWheelSpinBox()
+        else:
+            input_box = NoWheelDoubleSpinBox()
+            input_box.setDecimals(2)
+
+        input_box.setRange(min_val, max_val)
+        input_box.setSingleStep(step)
+        input_box.setValue(value)
+
+        # 滑块
+        slider = NoWheelSlider(Qt.Horizontal)
+        slider.setRange(0, int((max_val - min_val) / step))
+        slider.setValue(int((value - min_val) / step))
+
+        # 重置按钮
+        reset_btn = QPushButton("重置")
+        reset_btn.setFixedWidth(60)
+
+        # reset_btn.setFixedSize(60, 22)
+        reset_btn.clicked.connect(lambda: self.reset_single_item(key, input_box))
+
+        # 信号连接
+        input_box.valueChanged.connect(
+            lambda v: slider.setValue(int((v - min_val) / step))
+        )
+        input_box.valueChanged.connect(
+            lambda v: self.update_config(key, v))
+        slider.valueChanged.connect(
+            lambda v: input_box.setValue(min_val + v * step))
+
+        layout.addWidget(input_box)
+        layout.addWidget(slider)
+        layout.addWidget(reset_btn)  # 添加重置按钮到布局
+        self.scroll_layout.addWidget(container)
+        self.widget_map[key] = container
+        return container
+
+    def create_color_picker(self, key, name):
+        """创建颜色选择器(标签左对齐、颜色按钮居中、重置右对齐)"""
+        value = self.config.configget(key)
+        container = QWidget()
+        layout = QHBoxLayout(container)
+
+        # 左侧标签 (左对齐)
+        label = QLabel(self._format_name(key, name))
+        label.setProperty("class", "item")
+        label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        layout.addWidget(label)
+
+        color_value_label = QLabel()
+        self.update_color_label(color_value_label, value)
+        color_value_label.setProperty("class", "color")
+
+        layout.addWidget(color_value_label)
+
+        # 中间弹性空间 + 颜色按钮
+        layout.addStretch(1)  # 左侧弹性推挤
+
+
+        btn_back = QWidget()
+        self.set_color_btn_back(btn_back)
+
+        btn_back_layout = QHBoxLayout(btn_back)
+
+        btn = QPushButton()
+        self.update_button_color(btn, value)
+        btn.clicked.connect(lambda: self.choose_color(key, btn, color_value_label))
+        btn_back_layout.addWidget(btn)
+        layout.addWidget(btn_back, alignment=Qt.AlignCenter)
+
+        # 右侧重置按钮 (右对齐)
+        layout.addStretch(1)  # 右侧弹性推挤
+        reset_btn = QPushButton("重置")
+        reset_btn.setFixedWidth(60)
+
+        def func():
+            self.reset_single_item(key, btn)
+            self.update_color_label(color_value_label, self.config.configget(key))
+        reset_btn.clicked.connect(func)
+        layout.addWidget(reset_btn)
+
+        self.scroll_layout.addWidget(container)
+        self.widget_map[key] = btn
+        return container
+
+    def create_btn_picker(self, key, name, text = None,func_ = None):
+        """创建带配置的按钮"""
+        value = self.config.configget(key)
+        container = QWidget()
+        layout = QHBoxLayout(container)
+
+        # 左侧标签 (左对齐)
+        label = QLabel(name)
+        label.setProperty("class", "item")
+        label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        layout.addWidget(label)
+
+        if not text:
+            text = value
+        color_value_label = QLabel(text)
+        color_value_label.setProperty("class", "color")
+        layout.addWidget(color_value_label)
+
+        # 中间弹性空间 + 颜色按钮
+        layout.addStretch(1)  # 左侧弹性推挤
+
+
+
+        btn = QPushButton('设置')
+        # btn.setFixedWidth(60)
+
+        btn.clicked.connect(func_)
+        layout.addWidget(btn, alignment=Qt.AlignCenter)
+
+        # 右侧重置按钮 (右对齐)
+        layout.addStretch(1)  # 右侧弹性推挤
+        reset_btn = QPushButton("重置")
+        reset_btn.setFixedWidth(60)
+        def func():
+            self.reset_single_item(key, btn, no_change_elm = True)
+        reset_btn.clicked.connect(func)
+        layout.addWidget(reset_btn)
+
+        self.scroll_layout.addWidget(container)
+        self.widget_map[key] = btn
+        return container
+
+    def create_btn(self,name, text = None,func_ = None, reset_func_ = None):
+        """
+        创建按钮
+        :param name: 显示名称
+        :param text: 描述文字
+        :param func_: 按钮点击事件
+        :param reset_func_: 重置按钮事件
+        """
+        container = QWidget()
+        layout = QHBoxLayout(container)
+
+        # 左侧标签 (左对齐)
+        label = QLabel(name)
+        label.setProperty("class", "item")
+        label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        layout.addWidget(label)
+
+        color_value_label = QLabel(text)
+        color_value_label.setProperty("class", "color")
+        layout.addWidget(color_value_label)
+
+        # 中间弹性空间 + 颜色按钮
+        layout.addStretch(1)  # 左侧弹性推挤
+
+
+
+        btn = QPushButton('设置')
+        # btn.setFixedWidth(60)
+
+        btn.clicked.connect(func_)
+        layout.addWidget(btn, alignment=Qt.AlignCenter)
+
+        # 右侧重置按钮 (右对齐)
+        layout.addStretch(1)  # 右侧弹性推挤
+        reset_btn = QPushButton("重置")
+        reset_btn.setFixedWidth(60)
+
+        if reset_func_:
+            reset_btn.clicked.connect(reset_func_)
+        else:
+            reset_btn.setDisabled(True)
+
+        layout.addWidget(reset_btn)
+
+        self.scroll_layout.addWidget(container)
+
+        return container
+
+    def create_fps_widget(self, parent, key, name):
+        fps_label = QLabel()
+        fps_label.setProperty("class","fps_label")
+        parent.addWidget(fps_label)
+        self.fps_info.append({
+            'key' : key,
+            'name' : name,
+            'label' : fps_label,
+        })
+    def reset_single_item(self, key, widget, no_change_elm = False):
+        """重置单个配置项"""
+
+        self.config.configreset(key)
+        default = old_config.DEFAULT_CONFIG[key]
+        # default = self.config.configget(key)
+        if no_change_elm:
+            return
+        # 更新控件显示
+        if isinstance(widget, QCheckBox):
+            widget.setChecked(default)
+        elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            widget.setValue(default)
+        elif isinstance(widget, QPushButton):
+            self.update_button_color(widget, default)
+        elif isinstance(widget, QComboBox):
+            widget.setCurrentText(str(default))
+        # 如果是滑块组合需要特殊处理
+        container = self.widget_map.get(key)
+        if container:
+            slider= container.findChild(QSlider)
+            if slider:
+                min_val = widget.minimum()
+                max_val = widget.maximum()
+                if isinstance(widget, QDoubleSpinBox):
+                    step = widget.singleStep()
+                    slider.setValue(int((default - min_val) / step))
+
+        if key in RESTART_KEYS and not self.restart_flag:
+            self.setWindowTitle(f"{self.windowTitle()} (需要重启)")
+            self.restart_flag = True
+
+    def set_color_btn_back(self, elem):
+        elem.setStyleSheet('''
+            background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0.333 #000000,        /* 左黑截止点 */
+                stop:0.334 #808080,
+                stop:0.665 #808080,
+                stop:0.666 #FFFFFF);       /* 右白起始点 */
+            border-radius: 3px;
+            border: 1px solid #888;
+        ''')
+
+    def _format_name(self, key, name):
+        """格式化显示名称"""
+        if key in RESTART_KEYS:
+            return f"{name}*"
+        return name
+
+    def update_config(self, key, value):
+        self.config.configset(key, value)
+        if key in RESTART_KEYS and not self.restart_flag:
+            self.setWindowTitle(f"{self.windowTitle()} (需要重启)")
+            self.restart_flag = True
+
+    def choose_color(self, key, btn, lab):
+        color = QColorDialog.getColor(initial=QColor(*self.config.configget(key)),
+                                     options=QColorDialog.ShowAlphaChannel)
+        if color.isValid():
+            rgba = (color.red(), color.green(), color.blue(), color.alpha())
+            self.update_config(key, rgba)
+            self.update_button_color(btn, rgba)
+            self.update_color_label(lab, rgba)
+
+    def update_color_label(self, lab, rgba):
+        lab.setText(f"RGBA({','.join((str(i) for i in rgba))})")
+
+    def update_button_color(self, btn, rgba):
+        btn.setStyleSheet(
+            f"background-color: rgba({','.join((str(i) for i in rgba))});"
+            "border: 1px solid #888;"
+            "border-radius: 3px;"
+            "margin: 0"
+        )
+    def reset_defaults(self):
+        for key in old_config.DEFAULT_CONFIG:
+            if key in [
+                'is_locked',
+                'win_top',
+                'win_size',
+                'win_xy',
+                'win_wallpaper',
+                'win_wallpaper_full_screen',
+                'win_wallpaper_xywh_offset',
+            ]:
+                continue
+            self.config.configreset(key)
+            default = old_config.DEFAULT_CONFIG[key]
+            # 更新控件显示
+            widget = self.widget_map.get(key)
+            if widget:
+                if isinstance(widget, QCheckBox):
+                    widget.setChecked(default)
+                elif isinstance(widget, QWidget):  # 滑块输入组合
+                    input_box = widget.findChild((QSpinBox, QDoubleSpinBox))
+                    if input_box:
+                        input_box.setValue(default)
+        self.restart_flag = True
+        self.setWindowTitle(f"{self.windowTitle()} (需要重启)")
+
+    def closeEvent(self, event):
+        if self.restart_flag:
+            self.restart_required.emit()
+        super().closeEvent(event)
+
+    def update_fps_labels(self):
+        # 获取实时数据（这里需要替换为实际获取方法）
+        for item in self.fps_info:
+            key = item["key"]
+            name = item["name"]
+            label = item["label"]
+            # print(name, key)
+            fps = self.fps_dict.get(key).value
+            label.setText(f"{name}:{fps: >3}FPS")
+
+    def create_desktop_lnk(self):
+        if CustomMessageBox.confirm(
+                self,
+                "创建桌面快捷方式",
+                "是否要创建桌面快捷方式？"
+        ):
+            try:
+                create_lnk(APP_NAME, APP_NAME, get_desktop_path())
+            except Exception as e:
+                QMessageBox.critical(
+                    self,
+                    '错误',
+                    f"{e}"
+                )
+
+    def create_startup_lnk(self):
+        if CustomMessageBox.confirm(
+                self,
+                "设置开机自启",
+                "是否要设置开机自启？"
+        ):
+            try:
+                create_lnk(APP_NAME, APP_NAME, get_startup_path())
+            except Exception as e:
+                QMessageBox.critical(
+                    self,
+                    '错误',
+                    f"{e}"
+                )
+
+    def clear_startup(self):
+        if CustomMessageBox.confirm(
+                self,
+                "取消设置开机自启",
+                "是否要撤销设置开机自启？"
+        ):
+            try:
+                os.remove(os.path.join(get_startup_path(),f"{APP_NAME}.lnk"))
+            except Exception as e:
+                QMessageBox.critical(
+                    self,
+                    '错误',
+                    f"如果遇到的是“系统找不到指定的文件”，说明你并没有设置过开机自启。\n\n{e}"
+                )
+
+    def set_exclude_window(self, config_key):
+        # 创建对话框
+        win_text = ''
+        if config_key == 'exclude_window':
+            win_text = '全屏'
+            checked_list = self.fill_screen_window
+        elif config_key == 'exclude_window_maximize':
+            win_text = '最大化'
+            checked_list = self.maxsize_window
+
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"添加{win_text}检测的排除窗口")
+        dialog.setMinimumSize(400, 600)
+        main_layout = QVBoxLayout(dialog)
+        add_lab = QLabel(f'导致程序暂停的{win_text}窗口：')
+        main_layout.addWidget(add_lab)
+        # 第一行：下拉框和加号按钮
+        top_layout = QHBoxLayout()
+        self.exclude_combo = QComboBox()
+        self.exclude_combo.addItems([win for win in checked_list if win.strip()])
+        add_btn = QPushButton("←不检测该窗口")
+        add_btn.setStyleSheet(
+            "min-width: 120px;"
+            "max-width: 120px;"
+        )
+
+        top_layout.addWidget(self.exclude_combo, 1)
+        top_layout.addWidget(add_btn)
+        main_layout.addLayout(top_layout)
+
+        add_lab = QLabel(
+            f'已排除检测的{win_text}窗口：\n\n'
+            f'   - 当程序莫名其妙被暂停时，可尝试添加排除窗口。\n'
+            f'   - 作用：即使检测到下面的窗口{win_text}，也不会暂停运行。'
+        )
+        main_layout.addWidget(add_lab)
+        # 第二行：滚动区域显示已排除窗口
+        scroll = QScrollArea()
+        content = QWidget()
+        self.list_layout = QVBoxLayout(content)
+        scroll.setWidget(content)
+        scroll.setWidgetResizable(True)
+        main_layout.addWidget(scroll)
+
+        # 刷新列表函数
+        def refresh_list():
+            # 清空现有列表
+            while self.list_layout.count():
+                item = self.list_layout.takeAt(0)
+                widget = item.widget()
+                if widget:
+                    widget.deleteLater()
+                elif item.spacerItem():
+                    self.list_layout.removeItem(item)
+            def create_line():
+                divider = QFrame()
+                divider.setFrameShape(QFrame.HLine)
+                divider.setFrameShadow(QFrame.Sunken)
+                divider.setStyleSheet("color: #eeeeee; margin: 2px 10px;")
+                self.list_layout.addWidget(divider)
+
+            # 从配置获取当前排除列表
+            current_list = self.config.configget(config_key)
+            create_line()
+            # 添加每个列表项
+            for window in current_list:
+                item_widget = QWidget()
+                item_layout = QHBoxLayout(item_widget)
+                item_layout.addWidget(QLabel(window), 1)
+
+                # 删除按钮
+                del_btn = QPushButton("移除")
+                del_btn.setStyleSheet("color: red; font-size: 18px;")
+                del_btn.clicked.connect(lambda _, w=window: remove_window(w))
+
+                item_layout.addWidget(del_btn)
+                self.list_layout.addWidget(item_widget)
+                # 添加分割线
+                create_line()
+            self.list_layout.addStretch(1)
+
+        # 添加窗口逻辑
+        def add_window():
+            selected = self.exclude_combo.currentText()
+            dialog = QInputDialog(self)
+            dialog.setInputMode(QInputDialog.TextInput)
+            dialog.setWindowTitle(f"添加{win_text}排除窗口",)
+            dialog.setLabelText(
+                "支持部分匹配，如：\n"
+                "排除项：“Google Chrome” 匹配-> “一只黄小娥的小屋 - Google Chrome”\n\n"
+                "请确认需要排除的窗口名称:"
+            )
+            dialog.setTextValue(selected)
+            dialog.setOkButtonText("确定")  # ✅ 正确生效位置
+            dialog.setCancelButtonText("取消")  # ✅ 正确生效位置
+
+            if dialog.exec_() != QInputDialog.Accepted:
+                return
+
+            selected = dialog.textValue()
+
+            current = self.config.configget(config_key) or []
+            if selected not in current:
+                current.append(selected)
+                self.config.configset(config_key, current)
+                QTimer.singleShot(50, refresh_list)
+
+        # 删除窗口逻辑
+        def remove_window(window):
+            current = self.config.configget(config_key) or []
+            if window in current:
+                current.remove(window)
+                self.config.configset(config_key, current)
+                QTimer.singleShot(50, refresh_list)
+
+
+        # 连接信号
+        add_btn.clicked.connect(add_window)
+        refresh_list()  # 初始刷新
+        dialog.exec_()
+
+    def set_gradient_color_window(self):
+        # 创建对话框窗口
+        dialog = QDialog(self)
+        dialog.setWindowTitle("设置渐变色")
+        dialog.setMinimumSize(700, 600)
+        main_layout = QVBoxLayout(dialog)
+
+        # 当前渐变色数据
+        gradient_data = self.config.configget('gradient_color').copy()
+        def print_gradient_data():
+            print([i['y'] for i in gradient_data])
+        # 存储控件引用
+        point_widgets = []
+
+        # 创建分隔线
+        def create_line():
+            divider = QFrame()
+            divider.setFrameShape(QFrame.HLine)
+            divider.setFrameShadow(QFrame.Sunken)
+            divider.setStyleSheet("color: #eeeeee; margin: 2px 10px;")
+            return divider
+
+        # 更新单个项目的范围和值
+        def update_item_range(index):
+            if index >= len(point_widgets):
+                return
+
+            widgets = point_widgets[index]
+            point = gradient_data[index]
+
+            # 计算当前点的Y值范围
+            min_val = 0.0
+            max_val = 1.0
+
+            # 如果有前一个点，则上限为前一个点的Y值
+            if index > 0:
+
+                min_val = gradient_data[index - 1]["y"]+0.01
+
+            # 如果有后一个点，则下限为后一个点的Y值
+            if index < len(gradient_data) - 1:
+
+                max_val = gradient_data[index + 1]["y"]-0.01
+
+            # 暂时断开信号避免循环触发
+            widgets['y_spin'].valueChanged.disconnect()
+            widgets['y_slider'].valueChanged.disconnect()
+
+            # 设置范围
+            widgets['y_spin'].setRange(min_val, max_val)
+            # widgets['y_slider'].setRange(int(min_val * 100), int(max_val * 100))
+
+            # 更新控件值
+            widgets['y_spin'].setValue(point["y"])
+            widgets['y_slider'].setValue(int(point["y"] * 100))
+
+            # 重新连接信号
+            widgets['y_spin'].valueChanged.connect(lambda v, idx=index: update_y_value(idx, v))
+            widgets['y_slider'].valueChanged.connect(lambda v, idx=index: update_y_value(idx, v / 100.0))
+
+        # 更新Y值
+        def update_y_value(index, value):
+            # 确保值在范围内
+            min_val = point_widgets[index]['y_spin'].minimum()
+            max_val = point_widgets[index]['y_spin'].maximum()
+            clamped_value = max(min_val, min(value, max_val))
+
+            gradient_data[index]["y"] = clamped_value
+
+            # 更新当前项
+            update_item_range(index)
+
+            # 更新相邻点的范围
+            if index > 0:
+                update_item_range(index - 1)
+            if index < len(gradient_data) - 1:
+                update_item_range(index + 1)
+
+            # 更新配置
+            self.config.configset('gradient_color', gradient_data)
+
+        # 刷新列表函数
+        def refresh_list():
+            # 清空现有列表
+            for i in reversed(range(list_layout.count())):
+                item = list_layout.itemAt(i)
+                if item.widget():
+                    item.widget().deleteLater()
+                elif item.spacerItem():
+                    list_layout.removeItem(item)
+
+            point_widgets.clear()
+            list_layout.addWidget(create_line())
+
+            # 添加每个渐变色关键点
+            for i, point in enumerate(gradient_data):
+                item_widget = QWidget()
+                item_layout = QHBoxLayout(item_widget)
+
+                # Y值输入框
+                y_spin = NoWheelDoubleSpinBox()
+                y_spin.setSingleStep(0.01)
+
+                # 滑动条
+                y_slider = NoWheelSlider(Qt.Horizontal)
+                y_slider.setRange(0, 100)
+
+                # 颜色按钮
+                btn_back = QWidget()
+                self.set_color_btn_back(btn_back)
+
+                btn_back_layout = QHBoxLayout(btn_back)
+                color_btn = QPushButton()
+                color_btn.setFixedSize(60, 24)
+                update_btn_color(color_btn, point["color"])
+                # 添加按钮
+                add_btn = QPushButton("添加↑")
+                # del_btn.setStyleSheet("color: red;")
+                add_btn.clicked.connect(lambda _, idx=i: add_new_point(idx))
+
+                # 删除按钮
+                del_btn = QPushButton("删除")
+                del_btn.setStyleSheet("color: red;")
+                del_btn.clicked.connect(lambda _, idx=i: delete_point(idx))
+
+                # 添加控件到布局
+                item_layout.addWidget(QLabel("位置(y):"))
+                item_layout.addWidget(y_spin)
+                item_layout.addWidget(y_slider)
+                item_layout.addWidget(QLabel("颜色:"))
+                btn_back_layout.addWidget(color_btn)
+                item_layout.addWidget(btn_back)
+                item_layout.addWidget(add_btn)
+                item_layout.addWidget(del_btn)
+
+                if i in (0, len(gradient_data) - 1):
+                    disable_elems = [
+                        y_spin,
+                        y_slider,
+                        del_btn,
+                    ]
+                    if i == 0:
+                        disable_elems.append(add_btn)
+
+                    for it in disable_elems:
+                        it.setStyleSheet(
+                            "color: gray;"
+                            "cursor: not-allowed;"
+                        )
+                        it.setToolTip("不允许进行此操作")
+                        it.setDisabled(True)
+
+
+                # 添加到列表布局
+                list_layout.addWidget(item_widget)
+                list_layout.addWidget(create_line())
+
+                # 存储控件引用
+                widgets = {
+                    'y_spin': y_spin,
+                    'y_slider': y_slider,
+                    'color_btn': color_btn,
+                    'del_btn': del_btn
+                }
+                point_widgets.append(widgets)
+
+                # 连接信号
+                y_spin.valueChanged.connect(lambda v, idx=i: update_y_value(idx, v))
+                y_slider.valueChanged.connect(lambda v, idx=i: update_y_value(idx, v / 100.0))
+                color_btn.clicked.connect(lambda _, idx=i: choose_color(idx))
+
+            # 设置每个点的范围
+            for i in range(len(gradient_data)):
+                update_item_range(i)
+
+            list_layout.addStretch(1)
+
+        # 更新按钮颜色
+        def update_btn_color(btn, color):
+            btn.setStyleSheet(
+                f"background-color: rgba{tuple(color)};"
+                "border: 1px solid #888;"
+                "border-radius: 3px;"
+            )
+
+        # 选择颜色
+        def choose_color(index):
+            old_color = gradient_data[index]["color"]
+            color = QColorDialog.getColor(
+                initial=QColor(*old_color),
+                options=QColorDialog.ShowAlphaChannel
+            )
+            if color.isValid():
+                new_color = [color.red(), color.green(), color.blue(), color.alpha()]
+                gradient_data[index]["color"] = new_color
+                # 只更新颜色按钮，不刷新整个列表
+                update_btn_color(point_widgets[index]['color_btn'], new_color)
+                # 更新配置
+                self.config.configset('gradient_color', gradient_data)
+
+        # 删除关键点
+        def delete_point(index):
+            if len(gradient_data) > 1:
+                del gradient_data[index]
+                self.config.configset('gradient_color', gradient_data)
+                refresh_list()  # 需要刷新列表因为结构变化
+
+        # 顶部按钮布局
+        btn_layout = QHBoxLayout()
+        head = QLabel(f"{' '*42}上↑{' '*35}↓下")
+        btn_layout.addWidget(head)
+        # add_btn = QPushButton("添加关键点")
+        # add_btn.clicked.connect(lambda: add_new_point())
+        # btn_layout.addWidget(add_btn)
+        # refresh_btn = QPushButton("刷新")
+        # refresh_btn.clicked.connect(lambda: refresh_list())
+        # btn_layout.addWidget(refresh_btn)
+
+        # 新建关键点
+        def add_new_point(index):
+            # 查找可用的中间位置
+            print_gradient_data()
+            now_y = gradient_data[index]["y"]
+            up_y = gradient_data[index-1]["y"]
+
+            now_color = gradient_data[index]["color"]
+            up_color = gradient_data[index-1]["color"]
+            new_y = (up_y+now_y)/2
+            new_color = [(i[0]+i[1])//2 for i in zip(now_color, up_color)]
+
+            gradient_data.insert(index, {
+                "y": new_y,
+                "color": new_color
+            })
+
+            self.config.configset('gradient_color', gradient_data)
+            refresh_list()  # 需要刷新列表因为结构变化
+
+            print_gradient_data()
+
+        # 列表容器
+        list_container = QWidget()
+        list_layout = QVBoxLayout(list_container)
+
+        # 滚动区域
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(list_container)
+
+        # 组装界面
+        main_layout.addLayout(btn_layout)
+        main_layout.addWidget(scroll)
+        refresh_list()  # 初始加载列表
+        dialog.exec_()
+
+class CustomInputDialog(QInputDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOkButtonText("确定")  # 自定义确认按钮
+        self.setCancelButtonText("关闭")  # 自定义取消按钮
+
+class CustomMessageBox(QMessageBox):
+    """自定义确认对话框（Yes/No 语义 + 中文按钮）"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStandardButtons(QMessageBox.Yes | QMessageBox.No)  # 保留原逻辑
+        self.button(QMessageBox.Yes).setText("确定")
+        self.button(QMessageBox.No).setText("关闭")
+
+    @classmethod
+    def confirm(cls, parent, title, text):
+        """快速创建确认对话框的类方法"""
+        dialog = cls(parent)
+        dialog.setWindowTitle(title)
+        dialog.setText(text)
+        dialog.setIcon(QMessageBox.Question)
+        return dialog.exec_() == QMessageBox.Yes  # 直接返回布尔值
+
+class NoWheelComboBox(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+class NoWheelSpinBox(QSpinBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+class NoWheelSlider(QSlider):
+    def wheelEvent(self, event):
+        event.ignore()
+# 供其他模块调用的函数
+_config_window = None
+
+def show_config_window():
+    global _config_window
+    if not _config_window:
+        _config_window = ConfigWindow()
+        _config_window.restart_required.connect(
+            lambda: print("请重启应用以应用配置更改"))
+    _config_window.show()
+
+
+
+
+show_config_process: Process = None
+
+def _show_config_process(
+    config_get_queue,
+    config_set_queue,
+    restart_queue,
+    fps_dict,
+    top_win_queue,
+    maxsize_window,
+    fill_screen_window,
+):
+    import sys
+    print('started process')
+    config = ConfigInChildProcessPipe(config_set_queue, config_get_queue)
+    print('inited config')
+    app = QApplication(sys.argv)
+    print('start')
+    win = ConfigWindow(
+        config,
+        fps_dict,
+        top_win_queue,
+        maxsize_window,
+        fill_screen_window
+    )
+    print('showing')
+    win.show()
+    print('showed')
+    app.exec_()
+    top_win_queue.put(None)
+    win.top_win_thread.join()
+    if win.restart_flag:
+        restart_queue.put('restart')
+    # del app, win, config
+    print('quit_config_win_process-------------------')
+
+
+config_process: Optional[ConfigInMainProcessPipe] = None
+
+def show_config(
+        config,
+        maxsize_window,
+        fill_screen_window,
+        restart_queue,
+):
+    global show_config_process, config_process
+    if show_config_process and show_config_process.is_alive():
+        config_process.top_win_queue.put(1)
+        return
+    config_process = ConfigInMainProcessPipe(config)
+    config_process.top_win_queue = Queue()
+
+    show_config_process = Process(
+        target=_show_config_process,
+        args=(
+            config_process.config_get_queue,
+            config_process.config_set_queue,
+            restart_queue,
+            CountFpsShare.share_fps,
+            config_process.top_win_queue,
+            maxsize_window,
+            fill_screen_window,
+        ),
+        name = f"{old_config.APP_NAME}配置",
+        daemon=True
+    )
+
+    show_config_process.start()
+    print('start process')
+
+
+# 测试代码
+if __name__ == "__main__":
+    show_config()
+
+
+
+== count_fps.py ==
+import threading
+import time
+from multiprocessing import Value
+
+class CountFpsShare:
+    """
+    FPS计数器的管理中心，
+    用于统一管理FPS计数器的共享变量
+    """
+    share_fps = {}
+    @classmethod
+    def print_fps(cls):
+        print('===================== FPS =========')
+        for name, value in cls.share_fps.items():
+            print(f"{name}: {value.value}FPS")
+        print('===================================')
+
+    print_fps_threading_quit: bool = False
+
+    @classmethod
+    def set_fps_share(cls, name: str) -> Value:
+        """
+        将FPS的共享变量加入字典
+        :param name:
+        :return: Value
+        """
+        cls.share_fps[name] = Value('i', 0)
+        return cls.share_fps[name]
+    @classmethod
+    def start_print_fps_thread(cls):
+        threading.Thread(target=cls.print_fps_thread, daemon=True).start()
+
+    @classmethod
+    def print_fps_thread(cls):
+        """
+        控制台打印FPS线程
+        """
+        while not cls.print_fps_threading_quit:
+            # cls.print_fps()
+            time.sleep(1)
+
+        print('Quit print_fps_thread')
+
+class CountFps:
+
+    def __init__(self, name, share_fps = None):
+        """
+        初始化FPS计数器
+        :param name:
+        :param share_fps: 当需要在子进程中使用FPS计数器时，需要在主进程中定义并传入传入共享变量
+        """
+        self.last_fps_time = None
+        self.fps = 0
+
+        self.update_count = 0
+        self.name = name
+        if share_fps is None:
+            self.share_fps = CountFpsShare.set_fps_share(name)
+        else:
+            # 子进程中使用FPS计数器时，使用传入的共享变量
+            self.share_fps = share_fps
+
+        self.my_loop = threading.Thread(target=self._loop, daemon=True)
+        self.my_loop.start()
+
+
+    def count_fps(self):
+        """
+        在需要计数的地方调用
+        :return:
+        """
+        self.update_count += 1
+
+    def _loop(self):
+        while True:
+            self.fps = self.update_count
+            self.share_fps.value = self.fps
+            self.update_count = 0
+            # print(f"{self.name}: {self.fps}FPS")
+            time.sleep(1)
+
+== count_py.py ==
+import glob
+
+output_filename = "combined.txt"
+
+with open(output_filename, "w", encoding="utf-8") as out_file:
+    # 遍历当前目录所有py文件（按文件名排序）
+    for py_file in sorted(glob.glob("*.py")):
+        try:
+            # 读取文件内容
+            with open(py_file, "r", encoding="utf-8") as in_file:
+                content = in_file.read()
+
+            # 写入格式化的内容
+            out_file.write(f"== {py_file} ==\n")
+            out_file.write(f"{content}\n\n")  # 添加两个换行分隔文件
+
+        except UnicodeDecodeError:
+            print(f"跳过文件 {py_file}（解码错误）")
+        except Exception as e:
+            print(f"处理 {py_file} 时发生错误: {str(e)}")
+
+print(f"文件已合并保存至 {output_filename}")
+
+
+== driver.py ==
+import queue
+import struct
+import threading
+import time
+import traceback
+from typing import Optional
+from scipy.signal import resample
+
+import numpy as np
+import pyaudio
+
+from check_maxsize import CheckMaxSize
+from fft_process import fft_in_left_queue
+from run_page import RunPage
+from tools import get_default_playback_id, set_high_timer_resolution, reset_timer_resolution
+
+from count_fps import CountFps
+
+
+
+class SoundDriver:
+    def __init__(
+            self,
+            config,
+            quit_pipe,
+            data_pipe,
+            pl,
+            count_fps_FFT_value,
+            count_fps_Record_value,
+            maxsize_window,
+            fill_screen_window,
+            restart_queue,
+            max_ftt_list_len = 50,
+            left_volume_value = None,
+            right_volume_value = None,
+
+    ):
+        # 设置高精度计时器
+        self.high_res = set_high_timer_resolution()
+
+        # 参数初始化
+        self.pl = pl
+        self.config = config
+        self.check_maxsize = CheckMaxSize(self.config,maxsize_window,fill_screen_window)
+        self.restart_queue = restart_queue
+
+        self.last_default_device = None
+
+        self.fps = CountFps("FFT",count_fps_FFT_value)
+        self.fps_record = CountFps("Record",count_fps_Record_value)
+        # self.fps_record_fft = CountFps("Record FFT")
+
+        self.stream : Optional[pyaudio.Stream] = None
+        self.driver_chunk = None
+        self.channels = None
+        self.dev_info = None
+        self.format = None
+        self.rate = None
+
+        self.quit_pipe = quit_pipe
+        self.data_pipe = data_pipe
+
+        self.max_ftt_list_len = max_ftt_list_len
+
+        self.record_fft_queue = queue.Queue()
+
+        self.left_fft_data_list = []
+        self.right_fft_data_list = []
+        self.middle_fft_data_list = []
+        self.byte_buffer = bytearray()         # 音频缓冲区存储固定长度音频，定时采样缓冲区以达到高刷新率
+
+        self.pa: Optional[pyaudio.PyAudio] = None
+
+        self.target_freqs = None  # 对数坐标的目标频率列表
+        self.record_fft_thread = threading.Thread(target=self.record_fft_data_loop, daemon=True)
+        self.record_fft_data_loop_quit = False # 退出提取FFT数据的线程标志
+        self.check_default = threading.Thread(target=self.check_default_device_change, daemon=True)
+        self.check_quit = threading.Thread(target=self.check_quit_thread, daemon=True)
+
+    def check_quit_thread(self):
+        """
+        检查退出线程
+        :return:
+        """
+        try:
+            self.quit_pipe.recv()
+        except:
+            traceback.print_exc()
+        self.check_maxsize.state_lock.set()
+        self.close()
+
+
+    def get_input_device(self):
+        """查找 WASAPI 设备 """
+        if self.pa is not None:
+            self.pa.terminate()
+        self.pa = pyaudio.PyAudio()
+        try:
+            default_device_info = self.pa.get_default_output_device_info()
+        except IOError:
+            default_device_info = {}
+        try:
+            # 1. 将这个字符串用它被错误解码的编码（通常是'latin-1'或'iso-8859-1'）编码回字节数据
+            original_bytes = default_device_info.get('name', '').encode('latin-1')
+            # 2. 将得到的字节数据用正确的编码（UTF-8）解码成字符串
+            good_string = original_bytes.decode('gbk')
+            # print(good_string)
+        except:
+            traceback.print_exc()
+            good_string = None
+        # Select Device
+        # print("设备列表:\n")
+        for i in range(0, self.pa.get_device_count()):
+            info = self.pa.get_device_info_by_index(i)
+            if info.get('hostApi') != 1:
+                continue
+            # print(str(info["index"]) + ": \t %s \n \t %s \n" % (info["name"],
+            #                                                     self.pa.get_host_api_info_by_index(
+            #                                                         info["hostApi"])[
+            #                                                         "name"]))
+            device_name = info.get('name', '')
+            if good_string in device_name or device_name == default_device_info['name']:
+                default_device_info = info
+                break
+
+
+        # Handle no devices available
+        if not default_device_info:
+            print("No device available. Quitting.")
+            exit()
+        else:
+            wasapi_device = default_device_info["index"]
+            print(wasapi_device)
+
+
+        # 设置录音参数
+        self.format = pyaudio.paInt16# config.get_format()
+        self.dev_info = self.pa.get_device_info_by_index(wasapi_device)
+        self.channels = self.dev_info["maxInputChannels"] if (self.dev_info["maxOutputChannels"] < self.dev_info["maxInputChannels"]) else self.dev_info["maxOutputChannels"]
+        print(self.dev_info)
+        self.rate = self.dev_info['defaultSampleRate']
+
+        self.driver_chunk = self.config.configget('driver_chunk')
+        self.target_freqs = np.asarray(self.pl, dtype=np.float64)
+
+        print(f"使用设备: {self.dev_info['name']}, 采样率: {self.rate}, 通道数: {self.channels}")
+        # 打开流
+        print(self.format, self.rate, self.channels, self.driver_chunk)
+        self.stream = self.pa.open(
+            format=self.format,
+            channels=int(self.channels),
+            rate=int(self.rate),
+            input_device_index=wasapi_device,
+            # output_device_index=wasapi_device,
+            frames_per_buffer=self.driver_chunk,
+            input=True,
+            as_loopback=True,
+            # input_host_api_specific_stream_info=p.get_host_api_info_by_index(0)
+            # output=True,
+        )
+
+    def sound_loop(self):
+        """
+        获取音频数据并重采样处理
+        :return:
+        """
+        print("开始录音...")
+        while True:
+            try:
+
+                self.check_maxsize.check_pause()
+                data = self.stream.read(self.driver_chunk, False)
+                # 执行重采样
+                self.sound_record(data)
+                # self.sound_queue.put(data)
+
+
+            except OSError:
+                print("OSError")
+                self.restart_queue.put('restart')
+                break
+            except Exception as e:
+                traceback.print_exc()
+                self.restart_queue.put('restart')
+                break
+
+        # self.sound_queue.put(None)
+
+
+        self.close()
+
+    def sound_record(self, data):
+        """
+        音频重采样并放入音频缓冲区
+        :param data:
+        :return:
+        """
+        target_sample_width = 2  # config.configget('format_num') // 8  # 每样本字节数
+        # 计算目标帧字节长度（例：1024帧*2声道*2字节=4096字节）
+        target_frame_length = self.config.configget('target_fft_size') * self.channels * target_sample_width
+        # === 重采样处理开始 ===#
+        # 原始参数获取
+        original_rate = self.rate
+
+        original_bit_depth = pyaudio.get_sample_size(self.format) * 8
+
+        # 将字节流转为numpy数组（处理不同位深度）
+        with memoryview(data) as mv:
+            raw_samples = np.frombuffer(mv, dtype=self._get_numpy_dtype(self.format))
+
+        # 标准化为浮点数（范围[-1.0, 1.0]）
+        normalized_samples = self._normalize_samples(raw_samples, original_bit_depth)
+
+        # 采样率转换
+        if original_rate != self.config.configget('target_rate'):
+            ratio = self.config.configget('target_rate') / original_rate
+            new_length = int(len(normalized_samples) * ratio)
+            normalized_samples = self._resample(normalized_samples, new_length)
+
+        # 转成16bit整数
+        int16_samples = (normalized_samples * 32767).astype(np.int16)
+        # === 重采样处理结束 ===#
+
+        # 转换为字节流
+        # 按目标帧长度分割数据并存储于缓冲区
+        merged_buffer = self.byte_buffer + int16_samples.tobytes()
+        # print(length ,target_frame_length)
+        self.byte_buffer = merged_buffer[-target_frame_length:]
+        self.fps_record.count_fps()
+
+
+
+    def record_fft_data_loop(self):
+        """
+        按照目标FFT大小，目标FFT帧率，获取音频数据
+        """
+        next_queue = queue.Queue(maxsize=3)
+        RunPage(
+            get_fps_func = lambda: self.config.configget('target_fft_fps'),
+            run_func = lambda: next_queue.put(None)
+        )
+
+        while True:
+            try:
+                if self.record_fft_data_loop_quit:
+                    self.check_maxsize.state_lock.set()
+                    break
+
+                next_queue.get()
+
+                chunk_data = bytes(self.byte_buffer)
+                # print(len(self.byte_buffer))
+                result = self.sound_to_fft(chunk_data)
+                if not result:
+                    continue
+                self.fps.count_fps()
+
+            except :
+                time.sleep(0.005)
+                traceback.print_exc()
+
+
+    # 新增辅助方法 -------------------------------------------------
+    def _get_numpy_dtype(self, pyaudio_format):
+        """根据pyaudio格式返回对应的numpy数据类型"""
+        sample_size = pyaudio.get_sample_size(pyaudio_format)
+        return {
+            1: np.uint8,
+            2: np.int16,
+            3: np.int32,  # 24bit通常存储为32bit
+            4: np.float32
+        }[sample_size]
+
+    def _normalize_samples(self, samples, bit_depth):
+        """将原始采样数据标准化到[-1.0, 1.0]范围"""
+        if bit_depth == 8:
+            return (samples.astype(np.float32) - 128) / 127.0
+        elif bit_depth in [16, 24]:
+            return samples.astype(np.float32) / (2 ** (bit_depth - 1))
+        elif bit_depth == 32:  # 浮点数格式
+            return samples.astype(np.float32)
+        else:
+            raise ValueError(f"Unsupported bit depth: {bit_depth}")
+
+    def _resample(self, data, target_length):
+        """执行采样率转换（使用scipy实现）"""
+        return resample(data, target_length)
+
+    def sound_to_fft(self, data):
+
+        # print('get fft')
+        # 将字节数据转换为数值数组
+        # 对于立体声，数据是交错的 [左, 右, 左, 右, ...]
+        self.check_maxsize.check_pause()
+        try:
+            data_int = struct.unpack(str(self.config.configget('target_fft_size') * self.channels) + 'h', data)
+        except struct.error:
+            return False
+        data_np = np.array(data_int, dtype=np.float32)
+        # 分离左右声道
+        left_channel = data_np[0::self.channels]
+        right_channel = data_np[1::self.channels]
+        # FFT
+        need_data = ({
+            "target_freqs": self.target_freqs,  # 0
+            "window_beta": self.config.configget('window_beta'),  # 1
+            "target_rate": self.config.configget('target_rate'),  # 2
+            "use_max_num": self.config.configget('use_max_num'),  # 3
+            "fft_window_size": self.config.configget('fft_window_size'),  # 4
+            "alpha": self.config.configget('alpha'),  # 5
+            "max_alpha": self.config.configget('max_alpha'),  # 6
+            "data_pipe": self.data_pipe,  # 7
+        })
+
+        fft_in_left_queue.join()
+        fft_in_left_queue.put(((left_channel,right_channel), need_data))
+
+
+        return True
+        # fft_in_left_queue.put((left_channel, *need_data))
+        # fft_in_right_queue.put((right_channel, *need_data))
+        # fft_in_left_queue.send((left_channel, *need_data))
+        # fft_in_right_queue.send((right_channel, *need_data))
+
+        # left_fft = fft_out_left_queue.get()
+        # right_fft = fft_out_right_queue.get()
+        # # left_fft = fft_out_left_queue.recv()
+        # # right_fft = fft_out_right_queue.recv()
+        #
+        # middle_fft = np.maximum(left_fft, right_fft)
+        #
+        # self.update_fft_data(
+        #     middle_fft = middle_fft,
+        # )
+
+    def close(self):
+        reset_timer_resolution(self.high_res)
+        fft_in_left_queue.put(None)
+        self.pa.terminate()
+        # fft_in_right_queue.put(None)
+        self.record_fft_data_loop_quit = True
+        self.stream.stop_stream()
+        self.stream.close()
+
+
+
+
+    def check_default_device_change(self):
+        """
+        检查默认设备是否发生变化，如果发生变化，则重启程序
+        :return:
+        """
+        while True:
+            try:
+                time.sleep(2)
+                now_default_device_info = get_default_playback_id()
+                if self.last_default_device is not None and now_default_device_info != self.last_default_device:
+                    print('change default device')
+                    self.restart_queue.put('restart')
+                    break
+                self.last_default_device = now_default_device_info
+            except Exception as e:
+                traceback.print_exc()
+
+
+if __name__ == '__main__':
+    sd = SoundDriver()
+    sd.sound_loop()
+
+
+== fast_desktop.py ==
+import ctypes,os
+from ctypes import wintypes
+from win32com.client import Dispatch
+
+
+def get_sys_dir_path(CSIDL) -> str:
+    """
+    获取系统文件夹路径
+    :param CSIDL: 系统文件夹ID
+    :return: 路径
+    """
+    SHGFP_TYPE_CURRENT = 0
+    buffer = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+    # 创建Unicode缓冲区
+    ctypes.windll.shell32.SHGetFolderPathW(None, CSIDL, None, SHGFP_TYPE_CURRENT, buffer)
+    # 调用Windows的API来获取桌面路径
+    desktop_path = buffer.value
+    # 将将缓冲区的值，赋给变量desktp_path
+    return desktop_path
+
+def get_desktop_path():
+    """
+    获取桌面路径
+    """
+    desktop_path = get_sys_dir_path(0x0000)
+    return desktop_path
+
+def get_startup_path():
+    """
+    获取启动目录路径
+    """
+    startup_path = get_sys_dir_path(0x0007)
+    return startup_path
+
+
+def create_lnk(fast_name,exetit,target_path):
+    """
+    创建快捷方式
+    :param fast_name: 快捷方式名字
+    :param exetit: exe名字(不含.exe)
+    :param target_path: 目标路径
+    """
+    #n1=messagebox.askokcancel('创建快捷方式','是否要在桌面创建快捷方式？')
+    #if not n1:
+        #return
+
+    #创建桌面快捷方式
+    def create_shortcut(path, target, work_Dir, icon=''):
+        shell = Dispatch('WScript.Shell')
+        shortcut = shell.CreateShortCut(path)
+        shortcut.TargetPath = target
+        shortcut.WorkingDirectory = work_Dir
+        #shortcut.IconLocation = icos  --这是用来定义图标路径的，没有图标就不要了（icon参数：图标路径）
+        shortcut.Save()
+    shortcut_path = target_path+rf'\{fast_name}.lnk'
+    target_path = os.getcwd()+"\\"+exetit+'.exe'#exe是因为最后这个py脚本要打包成exe
+    work_dir = os.getcwd()  #工作目录，就是快捷方式属性中的起始位置
+    create_shortcut(shortcut_path, target_path, work_dir)
+
+
+if __name__ == '__main__':
+    print(get_desktop_path())
+    print(get_startup_path())
+    create_lnk('测试','test',get_startup_path())
+
+
+== fft_process.py ==
+# FFT处理进程
+import multiprocessing
+import traceback
+import numpy as np
+from scipy.interpolate import CubicSpline
+
+fft_in_left_queue = multiprocessing.JoinableQueue()
+# fft_out_left_queue = multiprocessing.Queue()
+# fft_in_right_queue = multiprocessing.Queue()
+# fft_out_right_queue = multiprocessing.Queue()
+# fft_in_left_queue, fft_out_left_queue= multiprocessing.Queue()
+# fft_in_right_queue, fft_out_right_queue = multiprocessing.Queue()
+
+
+def run_fft_process(
+        left_volume_value,
+        right_volume_value,
+):
+    """启动FFT处理进程"""
+    fft_process_left = multiprocessing.Process(
+        target=fft_process_loop,
+        name="FFT 左",
+        args=(
+            fft_in_left_queue,
+            left_volume_value,
+            right_volume_value,
+            # fft_out_left_queue
+        ),
+        daemon=True
+    )
+
+    # fft_process_right = multiprocessing.Process(
+    #     target=fft_process_loop,
+    #     args=(fft_in_right_queue, fft_out_right_queue),
+    #     name="FFT 右",
+    #     daemon=True
+    # )
+
+    fft_process_left.start()
+    # time.sleep(0.2)
+    # fft_process_right.start()
+
+def fft_process_loop(
+        fft_in_queue,
+        left_volume_value,
+        right_volume_value,
+        # fft_out_queue
+):
+    """FFT处理进程"""
+    while True:
+        event = fft_in_queue.get()
+        try:
+            if event is None:
+                break
+            data, event = event
+            # 新增音量计算代码（在FFT处理前）
+            max_amplitude = 32767.0  # 16bit有符号整型最大值
+            left_rms = np.sqrt(np.mean(data[0] ** 2))
+            left_percent = left_rms / max_amplitude * 143.88
+
+            right_rms = np.sqrt(np.mean(data[1] ** 2))
+            right_percent = right_rms / max_amplitude * 143.88
+
+            # print(f"当前音量(L): {left_percent:.1f}% | (R): {right_percent:.1f}%")
+            # 执行FFT
+            left_fft = fft(data[0], **event)
+            right_fft = fft(data[1], **event)
+            # 合并左右频谱
+            middle_fft = np.maximum(left_fft, right_fft)
+
+            # 进行FFT后处理，并将结果放入显示队列
+            update_fft_data(
+                middle_fft,
+                left_percent,
+                right_percent,
+                left_volume_value,
+                right_volume_value,
+                **event
+            )
+
+        except Exception as e:
+            traceback.print_exc()
+        finally:
+            fft_in_queue.task_done()
+        #     fft_out_queue.put(result)
+
+    print('quit_fft_process-------------------')
+
+
+def fft(
+        data,
+        target_freqs,
+        window_beta,
+        target_rate,
+        use_max_num,
+        *args, **kwargs
+):
+    """向量化改进版FFT能量密度计算"""
+    # 时域加窗处理
+    window = np.kaiser(len(data), window_beta)
+    compensation = 1.0 / np.mean(window)
+    fft_data = np.fft.fft(data * window * compensation)
+    a = np.fft.fftfreq(len(data), 1 / target_rate)
+    pos_mask = a >= 0
+
+
+    # 频率参数预处理
+    pos_freqs = a[pos_mask]
+    pos_mag = np.abs(fft_data[pos_mask]) / len(data) * 2
+
+    # 创建频率仓
+    log_freqs = np.log(target_freqs + 1e-10)
+    freq_bins = np.exp(np.convolve(log_freqs, [0.5, 0.5], mode='valid'))
+
+    freq_bins = np.insert(freq_bins, 0, 0)
+    freq_bins = np.append(freq_bins, np.inf)
+    lefts, rights = freq_bins[:-1], freq_bins[1:]
+
+    # 预处理插值对象
+    cs = CubicSpline(pos_freqs, pos_mag, bc_type='not-a-knot')
+    start_idx = np.searchsorted(pos_freqs, lefts, side='left')
+    end_idx = np.searchsorted(pos_freqs, rights, side='left')
+    # 计算每个频带的能量
+    # use_max_num = 2  # 频带内点的数量阈值
+    target_energy = np.zeros(len(target_freqs))
+    use_max = False
+    for i, target_freq in enumerate(target_freqs):
+        n_in_band = end_idx[i] - start_idx[i]
+        # print(f"目标频率: {target_freqs[i]} Hz")
+        # if n_in_band > 0:
+        #     # 获取频带内的所有频率点
+        #     band_freqs = pos_freqs[start_idx[i]:end_idx[i]]
+        #     band_mags = pos_mag[start_idx[i]:end_idx[i]]
+        #
+        #     # 打印频率点详细信息
+        #     print("包含的频率点:")
+        #     for j, (freq, mag) in enumerate(zip(band_freqs, band_mags)):
+        #         print(f"  #{j + 1}: {freq} Hz, 幅值: {mag:.4f}")
+
+        # 根据频带内点数选择计算方法
+        if not use_max and (n_in_band <= use_max_num or i == 0):
+            # 使用三次样条插值计算频带中点能量
+            target_energy[i] = cs(target_freq)
+        else:
+            # if not use_max:
+            #     print(target_freq)
+            use_max = True
+            # 取频带内所有点的最大值
+
+            target_energy[i] = np.max(pos_mag[start_idx[i]:end_idx[i]]) #*weights)
+
+    return target_energy
+
+middle_fft_data_list = [] # 用于存放滑动窗口的FFT数据
+left_volume_history = []
+right_volume_history = []
+def update_fft_data(
+    middle_fft,
+    left_percent,
+    right_percent,
+    left_volume_value,
+    right_volume_value,
+    target_freqs,
+    window_beta,
+    target_rate,
+    use_max_num,
+    fft_window_size,
+    alpha,
+    max_alpha,
+    data_pipe,
+
+):
+    global middle_fft_data_list
+    # 新增：音量历史数据存储
+    global left_volume_history, right_volume_history  # 新增全局变量
+
+    # 抽象核心算法为局部函数
+    def process_smoothing(history_list, new_value, window_size, alpha, axis=None):
+        """统一处理滑动窗口维护和平滑值计算"""
+        # 1. 添加新值
+        history_list.append(new_value)
+
+        # 2. 维护窗口长度
+        if len(history_list) > window_size:
+            history_list = history_list[-window_size:]
+
+        # 3. 计算加权平均
+        weights = alpha ** np.arange(len(history_list))[::-1]
+        smoothed = np.average(history_list, axis=axis, weights=weights)
+
+        return history_list, smoothed
+
+    # ==== 音量处理 ====
+
+    # 左声道处理
+    left_volume_history, smooth_left = process_smoothing(
+        left_volume_history, left_percent, fft_window_size, alpha
+    )
+
+    # 右声道处理
+    right_volume_history, smooth_right = process_smoothing(
+        right_volume_history, right_percent, fft_window_size, alpha
+    )
+
+    # 更新共享变量
+    left_volume_value.value = max(smooth_left, left_percent * max_alpha)
+    right_volume_value.value = max(smooth_right, right_percent * max_alpha)
+
+    # ==== FFT数据处理 ====
+    # 中间频谱处理（复用相同算法）
+    middle_fft_data_list, a_middle = process_smoothing(
+        middle_fft_data_list, middle_fft, fft_window_size, alpha, axis=0
+    )
+
+    # ==== 后续处理保持原样 ====
+    current_data = middle_fft_data_list[-1]
+    magnitude_array = 20 * np.log10(a_middle + 1e-10)
+    data_array = 20 * max_alpha * np.log10(np.maximum(current_data, 0) + 1e-10)
+    magnitudes = np.maximum(magnitude_array, data_array)
+    data_pipe.send(magnitudes)
+    data_pipe.recv()
+
+== get_res.py ==
+import sys
+import os
+
+
+def get_res_path(relative_path):
+    """获取适配打包环境和开发环境的资源绝对路径"""
+    if getattr(sys, 'frozen', False):
+        # 打包后sys._MEIPASS指向临时解压目录
+        base_path = sys._MEIPASS
+    else:
+        # 开发环境取项目根目录（假设本文件在项目根目录的utils目录）
+        base_path = os.path.dirname(os.path.abspath(__file__))
+
+    # 拼接规范化的完整路径
+    full_path = os.path.normpath(os.path.join(base_path, relative_path))
+    # 可选验证路径是否存在
+    if not os.path.exists(full_path):
+        raise FileNotFoundError(f"资源路径不存在：{full_path}")
+    print(f"资源路径：{full_path}")
+    return full_path
+
+== run.py ==
+import traceback
+from threading import Thread
+
+import numpy as np
+
+from config import Config
+from config_multiprocess import ConfigInMainProcessPipe, ConfigInChildProcessPipe
+from count_fps import CountFps, CountFpsShare
+from driver import SoundDriver
+import multiprocessing
+
+from fft_process import run_fft_process
+from show import Show
+from tools import check_restart
+
+
+def run_sound(
+        queues,
+        *args,
+        **kwargs,
+):
+    # 在子进程中创建管道B
+    config = ConfigInChildProcessPipe(*queues)
+
+    print("Starting sound process")
+    driver = SoundDriver(
+        config,
+        *args,
+        **kwargs,
+    )
+    try:
+        run_fft_process(
+            left_volume_value = kwargs["left_volume_value"],
+            right_volume_value = kwargs["right_volume_value"]
+        ) # 开启FFT处理进程
+
+        driver.get_input_device() # 获取音频设备
+        driver.record_fft_thread.start() # 开启fft窗口更新线程
+        driver.check_default.start() # 开启默认音频设备变更检测线程
+        driver.check_quit.start() # 开启退出检测线程
+        driver.sound_loop() # 开启音频流读取 + 音频重采样循环
+    finally:
+        print("quit_sound_process------------------- ")
+
+def show(data_queue,show_win):
+    print('starting show thread')
+    try:
+        while True:
+            try:
+                magnitudes = data_queue.recv()
+                show_win.update_data(np.arange(len(magnitudes)), magnitudes)
+                data_queue.send(None)
+            except ValueError:
+                traceback.print_exc()
+                # print("show thread ValueError")
+                # 更新图形
+    except EOFError:
+        print("quit_update_show_thread-------------------")
+
+def sound_main():
+    """
+    主函数
+    :return:
+    """
+    config = Config()
+
+    # 存储最大化窗口，全屏窗口
+    # 被check_maxsize检测识别到的窗口，在comfig_win中列出
+    manager = multiprocessing.Manager()
+    maxsize_window = manager.list()
+    fill_screen_window = manager.list()
+
+    # 初始化fps管理中心，用于统一存储所有fps数值
+    count_fps_share = CountFpsShare()
+    count_fps_FFT_value = count_fps_share.set_fps_share("FFT")
+    count_fps_Record_value = count_fps_share.set_fps_share("Record")
+
+
+    # 管道初始化
+    class WinAppQueues:
+        def __init__(self):
+            self.quit_pipe = multiprocessing.Pipe() # 在获取音频数据流中接收退出信号
+            self.data_pipe = multiprocessing.Pipe() # 用于FFT后的数据传递到show进程进行显示
+            self.quit_queue = multiprocessing.Queue() # 在show进程中接收退出信号
+            self.restart_queue = multiprocessing.Queue()
+            self.left_volume_value = multiprocessing.Value('f', 0.0)
+            self.right_volume_value = multiprocessing.Value('f', 0.0)
+
+    win_app_queues = WinAppQueues()
+
+    # 监听子进程的重启信号，子进程通过restart_queue.put('restart')发送重启信号
+    check_restart(win_app_queues.restart_queue, win_app_queues.quit_queue)
+
+    # 主进程中创建管道A
+    config_process = ConfigInMainProcessPipe(config)
+
+    sound_p = multiprocessing.Process(
+        target=run_sound,
+        args=(
+            config_process.get_queues(),# 队列参数
+            win_app_queues.quit_pipe[0],
+            win_app_queues.data_pipe[0],
+            config.pl,
+            count_fps_FFT_value,
+            count_fps_Record_value,
+            maxsize_window,
+            fill_screen_window,
+            win_app_queues.restart_queue,
+
+        ),
+        kwargs={
+            "left_volume_value": win_app_queues.left_volume_value,
+            "right_volume_value": win_app_queues.right_volume_value,
+    },
+    name = "FFT主进程",
+    # daemon=True
+    )
+    sound_p.start()
+
+    show_win = Show(
+        config,
+        maxsize_window,
+        fill_screen_window,
+        win_app_queues.quit_queue,
+        win_app_queues.restart_queue,
+        win_app_queues.left_volume_value,
+        win_app_queues.right_volume_value,
+    )
+
+    show_thread = Thread(
+        target=show,
+        args=(
+            win_app_queues.data_pipe[1],
+            show_win,
+        ),
+        daemon=True
+    )
+
+    show_thread.start()
+
+    CountFpsShare.start_print_fps_thread()
+
+    show_win.app.exec_()
+
+    # input("Press Enter to stop...")
+    CountFps.print_fps_threading_quit = True
+    # quit_queue.put(None)
+
+    win_app_queues.quit_pipe[1].send(None)
+    print('quit_main-------------------' )
+
+
+
+if __name__ == '__main__':
+    multiprocessing.freeze_support()
+    sound_main()
+
+
+
+
+
+
+
+
+== run_page.py ==
+import threading
+from typing import Callable
+import ctypes
+import time
+
+
+class RunPage:
+    def __init__(
+            self,
+            get_fps_func: Callable,
+            run_func: Callable ,
+            run = True
+    ):
+        """
+
+        :param get_fps_func: 获取fps的方法
+        :param run_func: 需要按fps为上限运行的方法
+        """
+        self.get_fps_func = get_fps_func
+        self.run_func = run_func
+
+        self.time_index = 0
+        self.fps = 0
+        self.a_page_time = 0.0
+        self.times = []
+        self.running = threading.Thread(target=self._run_loop, daemon=True)
+        self.stop_flag = False
+        if run:
+            self.run()
+
+    def run(self):
+        self.running.start()
+
+    def stop(self):
+        self.stop_flag = True
+        self.running.join()
+
+    def _run_loop(self):
+        """
+        按设定fps速率为上限，运行函数。
+        """
+        # 设置高精度定时器分辨率
+        winmm = ctypes.WinDLL('winmm')
+        winmm.timeBeginPeriod(ctypes.c_uint(1))
+
+        last_int_time = 0 # 记录上一次的秒数
+        try:
+            while not self.stop_flag:
+                now = time.perf_counter()
+                int_time = int(now)
+                # 检查更新fps
+                new_fps = self.get_fps_func()
+                if new_fps != self.fps:
+                    self.update_fps(new_fps)
+                if int_time != last_int_time:
+                    # 重置index
+                    self.time_index = 0
+                    last_int_time = int_time
+                point = now - int_time
+                page_point = self.times[self.time_index]
+                cut = point - page_point
+                if cut >= 0:
+                    # 当前时间点已超过当前页面应该运行的时间，运行函数
+                    self.run_func()
+                    self.time_index += 1
+                    if self.time_index >= len(self.times):
+                        # 索引达到上限时重置
+                        self.time_index = 0
+                    if cut < self.a_page_time:
+                        # 当前时间点如果已超过预定时间点1ms，则不执行sleep
+                        time.sleep(0.001)
+
+                else:
+                    # 未到达预定时间点，则sleep
+                    time.sleep(0.001)
+        finally:
+            # 恢复默认定时器分辨率
+            winmm.timeEndPeriod(ctypes.c_uint(1))
+
+
+    def update_fps(self, fps):
+        """
+        更新fps
+        :param fps: fps值
+        :return:
+        """
+        self.fps = fps
+        self.a_page_time = 1 / self.fps
+        # 生成每秒的时间序列
+        self.times = [self.a_page_time * i for i in range(self.fps)]
+        self.time_index = 0
+
+if __name__ == '__main__':
+    config = {
+        'fps': 2670
+    }
+
+    # fps计数器
+    n = 0
+    def count_fps():
+        global n
+        while True:
+            print(n)
+            n = 0
+            time.sleep(1)
+
+    fps_counter = threading.Thread(target=count_fps, daemon=True)
+    fps_counter.start()
+
+    # 需要按设置的频率为上限运行的函数
+    def func():
+        global n
+        n += 1 # 运行次数+1，用于计算fps
+
+    # 可随时改变fps，会自动同步fps
+    RunPage(
+        lambda: config.get('fps'), # 获取fps的方法，可即时更新
+        func # 需要按fps为上限运行的方法
+    )
+
+    input()
+
+
+== show.py ==
+import ctypes
+import traceback
+
+import win32api
+import win32con
+import win32gui
+import threading
+import time
+from collections import deque
+from ctypes import wintypes
+from typing import Callable
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt5.QtCore import QTimer, pyqtSignal
+from PyQt5.QtWidgets import QMessageBox
+from pyqtgraph.Qt import QtCore, QtGui
+
+from config import APP_NAME
+from config_multiprocess import ConfigInMainProcessPipe
+from config_win import show_config
+from count_fps import CountFps
+from pyqtgraph.Qt import QtWidgets
+
+from get_res import get_res_path
+from style import style
+from tools import restart
+from wallpaper_tools import set_windows_as_wallpaper
+
+
+class GetColor:
+    def __init__(
+            self,
+            config_key,
+            run_func: Callable,
+            run_func2: Callable = None,
+            run_func3: Callable = None,
+            run_func4: Callable = None,
+            config = None,
+    ):
+        self.config = config
+        self.config_key = config_key
+        self.run_func = run_func
+        self.run_func2 = run_func2
+        self.run_func3 = run_func3
+        self.run_func4 = run_func4
+
+        self.color = None
+        self.last_color_config = None
+    def get_color_config(self):
+        return self.config.configget(self.config_key)
+    def _get_color(self):
+        # return QtGui.QBrush(QtGui.QColor(*get_color_config()))
+        return self.run_func(*self.get_color_config())
+
+    def get_color(self):
+        if self.last_color_config != self.get_color_config():
+            self.last_color_config = self.get_color_config()
+            self.color = self._get_color()
+        return self.color
+
+    def get_more_color(self):
+        def _get_color():
+            color_config = self.get_color_config()
+            gradient = self.run_func()
+            for item in color_config:
+                y = item['y']
+                color = item['color']
+                gradient.setColorAt(y, self.run_func2(*color))
+            return self.run_func3(gradient)
+
+
+            return
+
+        if self.last_color_config != self.get_color_config():
+            self.last_color_config = self.get_color_config()
+            self.color = _get_color()
+        return self.color
+
+
+
+
+
+class Show(QtCore.QObject):
+    quit_signal = pyqtSignal()
+    def __init__(
+            self,
+            config,
+            maxsize_window,
+            fill_screen_window,
+            win_quit_queue,
+            restart_queue,
+            left_volume_value,
+            right_volume_value,
+    ):
+        super().__init__()
+        # 初始化图形界面
+        self.config = config
+        self.maxsize_window = maxsize_window
+        self.fill_screen_window = fill_screen_window
+        self.win_quit_queue = win_quit_queue
+        self.restart_queue = restart_queue
+        self.left_volume_value = left_volume_value
+        self.right_volume_value = right_volume_value
+
+        self.app = pg.mkQApp(APP_NAME)
+        self.fps = CountFps("显示")
+        fmt = QtGui.QSurfaceFormat()
+        fmt.setSwapInterval(0)  # 关键参数：0=禁用VSync, 1=启用VSync
+        fmt.setRenderableType(QtGui.QSurfaceFormat.OpenGL)
+        QtGui.QSurfaceFormat.setDefaultFormat(fmt)
+        pg.setConfigOptions(
+            useOpenGL=True,
+            # enableExperimental=True
+            background=None
+        )
+
+        self.win = pg.GraphicsLayoutWidget(
+            # show=True,
+        )
+        self.win.setWindowIcon(QtGui.QIcon(get_res_path("icos/logo.ico")))
+
+        self.min_width = 80
+        self.min_height = 50
+
+
+        self.win.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+
+
+        palette = self.win.palette()
+        palette.setColor(QtGui.QPalette.Window, QtGui.QColor(0, 0, 0, 0))
+        self.win.setPalette(palette)
+
+        self.win.setWindowFlags(
+            QtCore.Qt.FramelessWindowHint |
+            # QtCore.Qt.WindowStaysOnTopHint |  # 确保窗口在最前
+            QtCore.Qt.Tool  # 添加Tool标志，这有助于无边框窗口显示
+        )
+        self.mouse_state = None
+        self.win.resize(*config.configget('win_size'))
+        if config.configget('win_xy'):
+            self.win.move(*config.configget('win_xy'))
+        self.win.show()
+        self.win.raise_()
+        self.win.activateWindow()
+        self.init_ui()
+        self.init_tray()
+
+        self.win.changeEvent = self.window_change_event
+
+    def init_ui(self):
+
+        self.max_db = 20 * np.log10((2 ** 16-1) * 1024 / 2)
+        self.y_t= self.max_db * self.config.configget('gradient_max_height')
+        self.y_b = self.max_db * self.config.configget('gradient_min_height')
+        # 创建全局渐变
+        # self.gradient = QtGui.QLinearGradient(0, self.y_t, 0, self.y_b)  # 从y_max到y_min渐变
+        # self.gradient.setColorAt(0, QtGui.QColor(*config.configget('gradient_color_top')))  # 蓝
+        # self.gradient.setColorAt(1, QtGui.QColor(*config.configget('gradient_color_bottom')))  # 红
+
+        self.bars_color = GetColor(
+            "gradient_color",
+            lambda: QtGui.QLinearGradient(0, self.y_t, 0, self.y_b) ,
+            # self.gradient.setColorAt,
+            QtGui.QColor,
+            QtGui.QBrush,
+            config = self.config
+        )
+        self.peak_color = GetColor(
+            "peak_bars_color",
+            lambda *a: QtGui.QBrush(QtGui.QColor(*a)),
+            config=self.config
+        )
+        self.balls_color = GetColor("ball_color", pg.mkBrush, config=self.config)
+
+        # 创建柱状图项
+        self.bars = pg.BarGraphItem(
+            x=[],
+            height=[],
+            width=self.config.configget('gradient_width'),
+            brush=self.bars_color.get_more_color(),#QtGui.QBrush(self.gradient),  # 关键：使用mkBrush包装渐变
+            # pen=None,
+            useOpenGL=True,
+            config=self.config
+
+        )
+
+        self.axis = pg.AxisItem(orientation='bottom')
+        self.axis.setTicks([[(i, str(f)) for i, f in enumerate(self.config.pl)]])
+        self.axis.setTicks([])  # 禁用刻度线
+        self.axis.setPen(pg.mkPen(width=0))  # 设置轴线为透明
+
+        self.plot = self.win.addPlot(axisItems={'bottom': self.axis})
+
+        self.plot.addItem(self.bars)
+
+        self.plot.setYRange(self.y_b, self.y_t)
+        self.plot.setXRange(1, len(self.config.pl) - 2)
+        self.plot.setMouseEnabled(x=False, y=False)
+        # self.plot.getViewBox().setBackgroundColor(None)
+
+        self.plot.hideAxis('left')  # 隐藏坐标轴
+
+
+        # 峰值
+        # 初始化峰值数组
+        self.peak_heights = np.zeros_like(self.config.pl)
+        self.peak_velocities = np.zeros(len(self.config.pl))
+        # 创建峰值保持条
+        self.peak_bars = pg.BarGraphItem(
+            x=[],
+            height=np.full(len(self.config.pl), 0.01),  # 横条高度固定3像素
+            width=self.config.configget('peak_bars_width'),  # 比主柱子略宽
+            brush=self.peak_color.get_color(),  # QtGui.QBrush(QtGui.QColor(*config.configget('peak_bars_color'))),  # 半透明白色
+            pen=None,
+            useOpenGL=True
+        )
+        self.plot.addItem(self.peak_bars)
+        self.peak_heights = np.zeros(len(self.config.pl))  # 新增峰值高度数组
+        self.last_peak_update = time.time()
+
+        # 粒子效果
+        self.balls = []  # 存储小球信息（字典格式）
+
+        self.last_update = time.time()
+        self.data_buffer = deque(maxlen=self.config.configget('target_fps')+self.config.configget('target_fps')//6)
+        self.last_data : tuple[float, any, any] = (None, None, None)
+
+        self.skip_page_time = self.config.configget('jump_frame') / self.config.configget('target_fps')
+
+        self.timer = QtCore.QTimer()
+        self.timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.timer.timeout.connect(self._process_buffer)
+        self.timer.start(1)
+        self.quit_signal.connect(self.quit_show, QtCore.Qt.ConnectionType.QueuedConnection | QtCore.Qt.ConnectionType.UniqueConnection)
+        threading.Thread(target= self.check_quit).start()
+
+    def check_quit(self):
+        self.win_quit_queue.get()
+        self.quit_signal.emit()
+
+    def quit_show(self):
+        self.app.quit()
+        print('quit_show_win-------------------')
+
+
+
+
+    def update_bars(self, x, y):
+        self.bars.setOpts(
+            x=x,
+            height=y,
+            width=self.config.configget('gradient_width'),
+            brush=self.bars_color.get_more_color(),
+        )
+
+        self._update_peaks(x, y)
+        self._update_balls(x, y)
+        self._update_volume()
+        self.fps.count_fps()
+
+
+
+    def update_data(self, x, y):
+        timestamp = time.time()
+        data = (timestamp, x, y)
+        if not self.config.configget('hight_fps') or self.last_data[0] is None:
+            # self.update_bars(x, y)
+            self.data_buffer.append(
+                data
+            )
+        else:
+            # 计算逻辑帧间隔(s)
+            this_fft_page_timestamp = timestamp - self.last_data[0]
+            if this_fft_page_timestamp <= 0:
+                this_fft_page_timestamp = 1e-6
+            # # 计算逻辑帧率
+            # this_fft_fps = 1 / this_fft_page_timestamp
+            # # 计算显示帧数量
+            # show_page_num = self.config.configget('target_fps')/this_fft_fps
+            show_page_num = self.config.configget('target_fps') * this_fft_page_timestamp
+            # 计算显示帧间隔(s)
+            show_page_timestamp = 1 / self.config.configget('target_fps')
+            # print(show_page_timestamp)
+            self._interpolate(data,self.last_data,show_page_num,show_page_timestamp)
+
+        self.last_data = data
+
+    def _interpolate(self,data,last_data, show_page_num , show_page_timestamp):
+        """
+        线性插值计算当前帧数据
+        """
+        last_timestamp, last_x, last_y = last_data
+        now_timestamp, now_x, now_y = data
+
+        # 预转换numpy数组（保持float32精度提升性能）
+        last_y = np.asarray(last_y, dtype=np.float32)
+        now_y = np.asarray(now_y, dtype=np.float32)
+
+        # 生成标准化时间轴（避免切片操作）
+        num_points = int(show_page_num)
+        ratios = np.linspace(0, 1, num_points + 2, dtype=np.float32)[1:-1]
+
+        # 向量化计算（核心优化）
+        time_stamps = now_timestamp + np.arange(num_points) * show_page_timestamp
+        interpolated = last_y * (1 - ratios[:, None]) + now_y * ratios[:, None]
+
+        # 批量提交到缓冲区
+        self.data_buffer.extend(
+            (ts, now_x, y)
+            for ts, y in zip(time_stamps, interpolated)
+        )
+
+
+
+    def _process_buffer(self):
+        """
+        处理缓冲区数据
+        """
+        if not self.data_buffer:  # <-- 关键！防止空缓冲区访问
+
+            return
+        page_timestamp, x, y = self.data_buffer[0]
+        now_timestamp_c = page_timestamp - time.time()
+
+        # 等待帧
+        if now_timestamp_c > 0:
+            return
+        # 帧超时则不渲染
+        if now_timestamp_c >= -self.skip_page_time:
+            self.update_bars(x, y)
+
+        self.data_buffer.popleft()
+
+    def _update_peaks(self, x, current_heights):
+        """
+        更新峰值横条位置
+        """
+        if not self.config.configget('peak_bars_show'):
+            if self.peak_bars.isVisible():
+                self.peak_bars.hide()
+            return
+        if not self.peak_bars.isVisible():
+            self.peak_bars.show()
+        # 计算时间差
+        now = time.time()
+        dt = now - self.last_peak_update
+        self.last_peak_update = now
+        # 将当前高度数组转换为numpy
+        # print(type(current_heights))
+        # current = np.asarray(current_heights, dtype=np.float32)
+
+
+        # 两种更新逻辑：
+        # 1. 当前高度超过峰值时：直接设置为当前高度
+        # 2. 当前低于峰值时：按时间匀速下降
+        mask = current_heights > self.peak_heights
+        self.peak_heights[mask] = current_heights[mask]  # 当前值超过峰值时顶起
+        self.peak_velocities[mask] = 0
+
+        # 修改以下部分实现自由落体物理
+        _mask = ~mask
+        speed = self.config.configget('peak_decay_speed_g') * dt # 下落的加速度值（像素/秒²）
+        # 应用重力加速度
+        self.peak_velocities[_mask] +=  speed
+
+        # 根据速度更新位置（使用位移公式 Δy = v * dt）
+        self.peak_heights[_mask] -= self.peak_velocities[_mask] * dt
+
+        # 防止下溢
+        np.clip(self.peak_heights, self.y_b - 5, self.y_t + 5, out=self.peak_heights)
+
+
+        # 更新峰值条位置（x与主柱子一致）
+        if self.peak_bars:
+            height = self.config.configget('peak_h')
+            self.peak_bars.setOpts(
+
+                x=x,  # 使用与主柱子相同的x坐标
+                height = height,  # 横条固定高度
+                y=self.peak_heights + height,  # y位置为中心对齐（高度3）
+                width = self.config.configget('peak_bars_width'),
+                brush=self.peak_color.get_color(),
+            )
+
+    def _update_balls(self, x, y):
+        """
+        向量化优化的粒子系统
+        """
+        if not self.config.configget('ball_show'):
+            if hasattr(self, 'scatter') and hasattr(self, 'balls'):
+                # 重置粒子系统为向量化结构
+                self.balls = {
+                    'channel_index': np.array([], dtype=np.int32),
+                    'x_pos': np.array([], dtype=np.float32),
+                    'y_pos': np.array([], dtype=np.float32),
+                    'speed': np.array([], dtype=np.float32),
+                    'life': np.array([], dtype=np.int32)
+                }
+                self.scatter.clear()
+            return
+
+        # 初始化历史数据
+        if not hasattr(self, 'prev_y'):
+            self.prev_y = np.zeros_like(y)
+            self.active_channels = np.zeros(len(y), dtype=bool)
+            # 确保粒子系统是向量化结构
+            if not hasattr(self, 'balls') or not isinstance(self.balls, dict):
+                self.balls = {
+                    'channel_index': np.array([], dtype=np.int32),
+                    'x_pos': np.array([], dtype=np.float32),
+                    'y_pos': np.array([], dtype=np.float32),
+                    'speed': np.array([], dtype=np.float32),
+                    'life': np.array([], dtype=np.int32)
+                }
+
+        # 转换为numpy数组
+        current_y = np.asarray(y, dtype=np.float32)
+        delta_y = current_y - self.prev_y
+
+        # 触发粒子发射的条件 - 向量化计算
+        trigger_mask = (
+                self.active_channels &
+                ((delta_y < self.config.configget('emit_threshold2')) | (delta_y < 0)) &
+                (current_y > self.y_b)
+        )
+        trigger_indices = np.where(trigger_mask)[0]
+
+        # 向量化添加新粒子
+        if trigger_indices.size > 0:
+            new_particles = {
+                'channel_index': trigger_indices,
+                'x_pos': x[trigger_indices],
+                'y_pos': current_y[trigger_indices] + 1,
+                'speed': np.full(trigger_indices.size, self.config.configget('ball_speed'), dtype=np.float32),
+                'life': np.zeros(trigger_indices.size, dtype=np.int32)
+            }
+
+            # 合并新粒子到现有粒子系统
+            for key in self.balls:
+                self.balls[key] = np.concatenate([self.balls[key], new_particles[key]])
+
+        # 更新激活状态
+        np.greater_equal(delta_y, self.config.configget('emit_threshold'), out=self.active_channels)
+
+        # 向量化更新粒子位置
+        if self.balls['channel_index'].size > 0:
+            # 更新位置和生命值
+            self.balls['y_pos'] += self.balls['speed']
+            self.balls['life'] += 1
+
+            # 更新x坐标（根据当前柱子位置）
+            self.balls['x_pos'] = x[self.balls['channel_index']]
+
+            # 过滤超出视野的粒子
+            view_range = self.plot.getViewBox().viewRange()
+            y_max = view_range[1][1] + 50
+            valid_mask = self.balls['y_pos'] < y_max
+
+            # 应用过滤
+            for key in self.balls:
+                self.balls[key] = self.balls[key][valid_mask]
+
+        # 创建散点图（如果不存在）
+        if not hasattr(self, 'scatter'):
+            self.scatter = pg.ScatterPlotItem(
+                size=self.config.configget('ball_size'),
+                brush=self.balls_color.get_color(),
+                pen=None,
+                useCache=True,
+                pxMode=True
+            )
+            self.plot.addItem(self.scatter)
+
+        # 批量更新散点数据
+        if self.balls['channel_index'].size > 0:
+            self.scatter.setData(
+                self.balls['x_pos'],
+                self.balls['y_pos'],
+                size=self.config.configget('ball_size'),
+                brush=self.balls_color.get_color(),
+            )
+        else:
+            self.scatter.clear()
+
+        # 保存当前y值
+        np.copyto(self.prev_y, current_y)
+    def _update_volume(self,):
+        print(f"当前音量(L): {self.left_volume_value.value:.1f}% | (R): {self.right_volume_value.value:.1f}%")
+
+    def init_tray(self):
+        # 创建系统托盘图标
+        self.tray = QtWidgets.QSystemTrayIcon(self.win)
+        # 如果没有图标文件，可以使用默认图标
+        self.tray.setIcon(QtGui.QIcon(get_res_path("icos/logo.ico")))
+
+        # 创建右键菜单
+        tray_menu = QtWidgets.QMenu()
+        # 移动窗口菜单项
+        self.was_locked = self.config.configget('is_locked')
+        self.move_action = QtWidgets.QAction("移动窗口", self.win)
+        self.move_action.setCheckable(True)
+        self.move_action.triggered.connect(self.enable_move)
+        tray_menu.addAction(self.move_action)
+
+        move_reset = tray_menu.addAction("重置位置")
+        move_reset.triggered.connect(self.move_reset)
+
+        tray_menu.addSeparator()
+
+        # 锁定窗口菜单项
+        self.lock_action = QtWidgets.QAction("锁定窗口", self.win)
+        self.lock_action.setCheckable(True)
+        self.lock_action.triggered.connect(self.toggle_lock)
+        tray_menu.addAction(self.lock_action)
+        self.lock_action.setChecked(self.config.configget('is_locked'))
+        self.toggle_lock(self.config.configget('is_locked'))
+
+        tray_menu.addSeparator()
+        # 置顶窗口菜单项
+        self.topmost_action = QtWidgets.QAction("置顶窗口", self.win)
+        self.topmost_action.setCheckable(True)
+        self.topmost_action.triggered.connect(self.toggle_topmost)
+        tray_menu.addAction(self.topmost_action)
+        self.topmost_action.setChecked(self.config.configget('win_top'))
+        self.toggle_topmost(self.config.configget('win_top'))
+
+
+        self.wallpaper_action = QtWidgets.QAction("壁纸模式", self.win)
+        self.wallpaper_action.setCheckable(True)
+        self.wallpaper_action.triggered.connect(self.set_as_wallpaper)
+        tray_menu.addAction(self.wallpaper_action)
+        self.wallpaper_action.setChecked(self.config.configget('win_wallpaper'))
+        QTimer.singleShot(50, lambda :self.set_as_wallpaper(first = True))
+
+        tray_menu.addSeparator()
+
+        self.wallpaper_action_fill_screen = QtWidgets.QAction("壁纸全屏", self.win)
+        self.wallpaper_action_fill_screen.setCheckable(True)
+        self.wallpaper_action_fill_screen.triggered.connect(self.set_wallpaper_full_screen)
+        tray_menu.addAction(self.wallpaper_action_fill_screen)
+        self.wallpaper_action_fill_screen.setChecked(self.config.configget('win_wallpaper_full_screen'))
+
+        quit_action = tray_menu.addAction("壁纸偏移")
+        quit_action.triggered.connect(self.set_wallpaper_offset)
+
+        tray_menu.addSeparator()
+        quit_action = tray_menu.addAction("选项")
+
+        quit_action.triggered.connect(lambda :show_config(
+            self.config,
+            self.maxsize_window,
+            self.fill_screen_window,
+            self.restart_queue,
+        ))
+
+        # 分隔线
+        tray_menu.addSeparator()
+
+        # 重启
+        quit_action = tray_menu.addAction("重启")
+        quit_action.triggered.connect(lambda :self.restart_queue.put("restart"))
+        # 退出菜单项
+
+
+        quit_action = tray_menu.addAction("退出")
+        def quit_func():
+            self.win_quit_queue.put(None)
+        quit_action.triggered.connect(quit_func)
+
+        self.tray.setContextMenu(tray_menu)
+        self.tray.show()
+
+        # 托盘图标点击事件
+        self.tray.activated.connect(self.tray_activated)
+    def toggle_lock(self, checked = None):
+        """切换窗口锁定状态"""
+        if checked is not None:
+            self.config.configset('is_locked', checked)
+        # 获取当前窗口标志（包含已有的置顶设置）
+        current_flags = self.win.windowFlags()
+
+        # 核心修改：通过窗口标记控制输入接收
+        if self.config.configget('is_locked'):
+            new_flags = (
+                current_flags |  # 保留原有设置
+                QtCore.Qt.WindowTransparentForInput |  # 透明化输入
+                QtCore.Qt.WindowDoesNotAcceptFocus  # 禁止获取焦点
+            )
+        else:
+            new_flags = (
+                current_flags &
+                ~QtCore.Qt.WindowTransparentForInput &  # 恢复输入
+                ~QtCore.Qt.WindowDoesNotAcceptFocus  # 允许焦点
+            )
+
+        self.win.setWindowFlags(new_flags)
+        # 重新显示窗口以应用新的窗口标志
+        self.win.show()
+        self.toggle_topmost(self.config.configget('win_top'))
+
+    def move_reset(self):
+        def handle_result(button):
+            if button == QMessageBox.Yes:
+                self.config.configreset('win_xy')
+                restart(self.win_quit_queue)
+        msg_box = QMessageBox()
+        msg_box.setWindowIcon(
+            QtGui.QIcon(
+                get_res_path("icos/logo.ico")
+            )
+        )
+        msg_box.setWindowTitle("重置提示")  # 标题
+        msg_box.setText("确定要重置窗口位置吗？")  # 提示内容
+        msg_box.setStandardButtons(
+            QMessageBox.Yes |
+            QMessageBox.No
+        )
+        self.app.setQuitOnLastWindowClosed(False)
+        # 独立事件循环管理
+        loop = QtCore.QEventLoop()
+        msg_box.finished.connect(loop.quit)
+        msg_box.buttonClicked.connect(
+            lambda btn: handle_result(msg_box.standardButton(btn))
+        )
+        msg_box.show()
+        loop.exec_()  # 局部事件循环
+        self.app.setQuitOnLastWindowClosed(True)  # 恢复默认设置
+
+    def enable_move(self,checked):
+        """启用窗口移动功能"""
+        # 暂时解锁窗口以便移动
+        # 增加键盘事件绑定（新增部分）
+        def enable_keyboard_move():
+            self.win.setFocusPolicy(QtCore.Qt.StrongFocus)
+            self.win.keyPressEvent = self.keyPressEvent  # 绑定键盘事件处理
+
+
+        if checked:
+            if self.config.configget('win_wallpaper'):
+                self.set_as_wallpaper(move_open=True)
+            self.was_locked = self.config.configget('is_locked')
+            if self.config.configget('is_locked'):
+                self.toggle_lock(False)
+
+            # 显示提示信息
+            # self.tray.showMessage("窗口移动", "现在可以拖动窗口移动位置，点击完成移动",
+            #                       QtWidgets.QSystemTrayIcon.Information, 2000)
+
+            # 新增键盘支持
+            enable_keyboard_move()
+            # 启用鼠标事件跟踪
+            self.win.setMouseTracking(True)
+            self.margin = 8  # 边缘检测范围
+            self.mouse_state = 'normal'  # 新增状态标识：normal/moving/resizing
+
+            self.win.mousePressEvent = self.mouse_press_event
+            self.win.mouseMoveEvent = self.mouse_move_event
+            self.win.mouseReleaseEvent = self.mouse_release_event
+
+            palette = self.win.palette()
+            palette.setColor(QtGui.QPalette.Window, QtGui.QColor(0, 0, 0, 100))  # 半透明黑色
+            self.win.setPalette(palette)
+            self.win.update()  # 立即刷新界面
+            self.win.activateWindow()
+            self.win.raise_()
+            self.win.setFocus()  # 窗口获得焦点
+            self.show_visual_prompt(
+                "窗口可移动，边缘调大小。\n"
+                "小键盘方向键微调位置。\n"
+                "取消勾选“移动窗口”以保存位置大小。",
+                1000 * 5
+            )
+        else:
+
+            self.dragging = False
+            # 新增键盘事件解绑
+            self.win.keyPressEvent = lambda event: event.ignore()
+            self.finish_move(self.was_locked)
+            if self.was_locked:
+                self.toggle_lock(True)
+            if self.config.configget('win_wallpaper'):
+                self.set_as_wallpaper()
+    def get_resize_edge(self, pos):
+        """根据鼠标位置判断是否在边缘区域"""
+        rect = self.win.rect()
+        edge = []
+        if pos.x() < self.margin: edge.append('left')
+        elif pos.x() > rect.width()-self.margin: edge.append('right')
+        if pos.y() < self.margin: edge.append('top')
+        elif pos.y() > rect.height()-self.margin: edge.append('bottom')
+        return edge
+    def finish_move(self, was_locked):
+        """完成窗口移动"""
+        # 恢复鼠标事件
+        self.win.mousePressEvent = None
+        self.win.mouseMoveEvent = None
+        self.win.mouseReleaseEvent = None
+        self.mouse_state = None
+        # 恢复透明背景
+        palette = self.win.palette()
+        palette.setColor(QtGui.QPalette.Window, QtGui.QColor(0, 0, 0, 0))  # 完全透明
+        self.win.setPalette(palette)
+        self.win.update()
+        # 返回窗口的几何信息（包含位置和大小）: QRect(x, y, width, height)
+        geometry = self.win.geometry()
+
+        # 提取位置和大小
+        x = geometry.x()
+        y = geometry.y()
+        width = geometry.width()
+        height = geometry.height()
+        self.config.configset(
+            'win_size',
+            (width, height)
+        )
+        self.config.configset(
+            'win_xy',
+            (x, y)
+        )
+
+        # 如果之前是锁定状态，恢复锁定
+        if was_locked:
+            self.toggle_lock(True)
+
+
+    def mouse_press_event(self, event):
+        """鼠标按下事件 - 用于窗口移动"""
+        if not (event.button() == QtCore.Qt.LeftButton):
+            return
+        resize_edge = self.get_resize_edge(event.pos())
+        if resize_edge:
+            self.mouse_state = 'resizing'
+            self.resize_edge = resize_edge
+            self.start_geometry = self.win.geometry()
+            self.start_pos = event.pos()  # 改用窗口相对坐标
+            self.start_global_pos = event.globalPos()  # 保留全局坐标
+        else:
+            self.mouse_state = 'moving'
+            self.dragging = True
+            self.drag_position = event.globalPos() - self.win.frameGeometry().topLeft()
+
+        event.accept()
+
+    def mouse_move_event(self, event):
+        """鼠标移动事件 - 用于窗口移动"""
+        if self.mouse_state == 'moving':
+            if self.dragging and event.buttons() & QtCore.Qt.LeftButton:
+                self.win.move(event.globalPos() - self.drag_position)
+                event.accept()
+
+        elif self.mouse_state == 'resizing':
+            # 新增缩放逻辑
+            pos = event.pos()
+            global_pos = event.globalPos()
+
+            # 计算相对移动量（基于窗口坐标系）
+            delta = pos - self.start_pos
+
+            # 计算基于全局坐标的增量
+            global_delta = global_pos - self.start_global_pos
+
+            new_geo = self.start_geometry
+
+            if 'left' in self.resize_edge:
+                new_geo.setLeft(new_geo.left() + global_delta.x())
+            if 'right' in self.resize_edge:
+                new_geo.setRight(new_geo.right() + global_delta.x())
+            if 'top' in self.resize_edge:
+                new_geo.setTop(new_geo.top() + global_delta.y())
+            if 'bottom' in self.resize_edge:
+                new_geo.setBottom(new_geo.bottom() + global_delta.y())
+            # 限制最小尺寸（可选）
+            if new_geo.width() < self.min_width:
+                if 'left' in self.resize_edge:
+                    new_geo.setLeft(new_geo.right() - 100)
+                else:
+                    new_geo.setRight(new_geo.left() + 100)
+            if new_geo.height() < self.min_height:
+                if 'top' in self.resize_edge:
+                    new_geo.setTop(new_geo.bottom() - 50)
+                else:
+                    new_geo.setBottom(new_geo.top() + 50)
+            self.win.setGeometry(new_geo)
+            self.start_global_pos = global_pos
+            event.accept()
+
+        elif self.mouse_state:
+            # 更新鼠标形状
+            edge = self.get_resize_edge(event.pos())
+            cursor = QtCore.Qt.ArrowCursor
+            if edge:
+                if {'left', 'top'} <= set(edge):
+                    cursor = QtCore.Qt.SizeFDiagCursor  # 左上-右下
+                elif {'right', 'bottom'} <= set(edge):
+                    cursor = QtCore.Qt.SizeFDiagCursor  # 右下-左上
+                elif {'right', 'top'} <= set(edge):
+                    cursor = QtCore.Qt.SizeBDiagCursor  # 右上-左下
+                elif {'left', 'bottom'} <= set(edge):
+                    cursor = QtCore.Qt.SizeBDiagCursor  # 左下-右上
+                elif 'left' in edge or 'right' in edge:
+                    cursor = QtCore.Qt.SizeHorCursor
+                elif 'top' in edge or 'bottom' in edge:
+                    cursor = QtCore.Qt.SizeVerCursor
+            else:
+                cursor = QtCore.Qt.SizeAllCursor
+
+            self.win.setCursor(cursor)
+
+    def mouse_release_event(self, event):
+        """鼠标释放事件 - 用于窗口移动"""
+        if event.button() == QtCore.Qt.LeftButton:
+            self.mouse_state = 'normal'
+            event.accept()
+
+    def keyPressEvent(self, event):
+        """小键盘方向键微调窗口位置（新增功能）"""
+        # print(event.key(),)
+        x, y = self.win.x(), self.win.y()
+        step = 1  # 微调步长
+
+        if event.key() == QtCore.Qt.Key_Left:
+            self.win.move(x - step, y)
+        elif event.key() == QtCore.Qt.Key_Right:
+            self.win.move(x + step, y)
+        elif event.key() == QtCore.Qt.Key_Up:
+            self.win.move(x, y - step)
+        elif event.key() == QtCore.Qt.Key_Down:
+            self.win.move(x, y + step)
+
+        event.accept()
+
+    def window_change_event(self, event):
+        print('window_change_event')
+
+    def toggle_topmost(self, checked = None):
+        """切换窗口置顶状态"""
+        if checked is not None:
+            self.config.configset('win_top', checked)
+        if self.config.configget('win_top'):
+            # 置顶窗口
+            self.win.setWindowFlags(self.win.windowFlags() | QtCore.Qt.WindowStaysOnTopHint)
+            # self.topmost_action.setText("取消置顶")
+        else:
+            # 取消置顶
+            # self.win.setWindowFlags(self.win.windowFlags() & ~QtCore.Qt.WindowStaysOnTopHint)
+            # self.topmost_action.setText("置顶窗口")
+            flags = self.win.windowFlags()
+            flags &= ~QtCore.Qt.WindowStaysOnTopHint  # 移除置顶标志
+            # flags |= QtCore.Qt.Tool  # 确保工具窗口标志存在
+            self.win.setWindowFlags(flags)
+
+        # 重新显示窗口以应用新的窗口标志
+        self.win.show()
+
+
+        if not self.config.configget('win_top'):
+            self.set_windows_bottom()
+
+
+    def set_as_wallpaper(
+            self,
+            checked = None,
+            reset = False,
+            first = False,
+            move_open = False,
+    ):
+        """将窗口设置为壁纸（位于桌面图标下方）"""
+        # 获取窗口句柄
+        if checked is not None:
+            if self.mouse_state:
+                # 禁止在移动模式下更改壁纸模式
+                QMessageBox.warning(self.win, "警告", "请先完成窗口移动，再切换壁纸模式。")
+                self.wallpaper_action.setChecked(self.config.configget('win_wallpaper'))
+                return
+            self.config.configset('win_wallpaper', checked)
+        hwnd = int(self.win.winId())
+        if not self.config.configget('win_wallpaper') or move_open:
+            if not hasattr(self,'original_parent'):
+                return
+            # 恢复父窗口关系
+            ctypes.windll.user32.SetParent(hwnd, self.original_parent)
+
+            # 还原窗口样式
+            ctypes.windll.user32.SetWindowLongW(hwnd, -20, self.original_exstyle)
+            self.win.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+
+            palette = self.win.palette()
+            palette.setColor(QtGui.QPalette.Window, QtGui.QColor(0, 0, 0, 0))
+            self.win.setPalette(palette)
+            self.win.setWindowFlags(
+                QtCore.Qt.FramelessWindowHint |
+                # QtCore.Qt.WindowStaysOnTopHint |  # 确保窗口在最前
+                QtCore.Qt.Tool  # 添加Tool标志，这有助于无边框窗口显示
+            )
+            self.win.resize(*self.config.configget('win_size'))
+            if self.config.configget('win_xy'):
+                self.win.move(*self.config.configget('win_xy'))
+            self.toggle_lock()
+            self.toggle_topmost()
+            self.win.show()
+            self.win.raise_()
+            self.win.activateWindow()
+            return
+        self.original_exstyle = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
+        self.original_parent = ctypes.windll.user32.GetParent(hwnd)
+        # 定义Windows API常量
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        WS_EX_TRANSPARENT = 0x00000020
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_NOACTIVATE = 0x08000000
+
+        try:
+            if not reset:
+                is_new_windows = set_windows_as_wallpaper(hwnd)
+            else:
+                is_new_windows = None
+        except Exception as e:
+            traceback.print_exc()
+            QMessageBox.warning(self.win, "设置为壁纸模式失败", f"\n{e}")
+            return
+
+        # 设置窗口扩展样式
+        ctypes.windll.user32.SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+        )
+
+        # 关键修改：确保窗口背景透明
+        # 1. 设置窗口背景为透明
+        palette = self.win.palette()
+        palette.setColor(QtGui.QPalette.Window, QtGui.QColor(0, 0, 0, 0))  # 完全透明
+        self.win.setPalette(palette)
+        # 获取窗口当前所在屏幕的物理参数
+        if self.config.configget('win_wallpaper_full_screen') or (first and not is_new_windows) or not reset:
+            current_screen = self.win.screen()  # 获取显示器物理坐标系
+            screen_geo = [
+                current_screen.geometry().x(),
+                current_screen.geometry().y(),
+                current_screen.geometry().width(),
+                current_screen.geometry().height(),
+            ]
+        else:
+            xy = self.config.configget('win_xy')
+            if not xy:
+                xy = (0,0)
+            screen_geo = [
+                *xy,
+                *self.config.configget('win_size'),
+            ]
+        print(screen_geo)
+        config_geometry = self.config.configget('win_wallpaper_xywh_offset')
+        new_geometry = []
+        for index, value in enumerate(config_geometry):
+            new_geometry.append(screen_geo[index] + value)
+        self.win.setGeometry(*new_geometry)  # 精准对齐物理屏幕边界
+
+        # 更新窗口位置和大小
+        self.win.setWindowTitle(APP_NAME)
+        self.win.show()
+        self.win.raise_()
+        self.win.activateWindow()
+
+        if not self.config.configget('win_wallpaper_full_screen') and not reset:# and not is_new_windows:
+            self.set_as_wallpaper(reset=True) # 似乎新版的不需要再次设置了，但是再次设置一次也无所谓
+
+
+
+    def set_wallpaper_full_screen(self, checked = None):
+        if checked is not None:
+            if self.mouse_state:
+                # 禁止在移动模式下更改壁纸模式
+                QMessageBox.warning(self.win, "警告", "请先完成窗口移动，再切换壁纸全屏模式。")
+                self.wallpaper_action_fill_screen.setChecked(self.config.configget('win_wallpaper_full_screen'))
+                return
+            self.config.configset('win_wallpaper_full_screen', checked)
+        if self.config.configget('win_wallpaper'):
+            self.set_as_wallpaper()
+
+    def set_wallpaper_offset(self):
+        """壁纸偏移设置窗口"""
+        # 创建配置对话框
+        dialog = QtWidgets.QDialog()
+        dialog.setWindowIcon(QtGui.QIcon(get_res_path("icos/logo.ico")))
+        dialog.setWindowTitle("壁纸模式坐标偏移设置 - 将频谱移到目标显示器后再开壁纸模式，即可指定显示器显示")
+        dialog.setFixedSize(620, 400)
+        dialog.setStyleSheet(style)
+
+
+        # 创建预览画布
+        class PreviewCanvas(QtWidgets.QWidget):
+            def __init__(self, config, parent=None):
+                super().__init__(parent)
+                self.config = config
+                self.setMouseTracking(True)
+
+                # 添加刷新定时器（关键代码）
+                self.refresh_timer = QtCore.QTimer(self)
+                self.refresh_timer.timeout.connect(self._refresh_animation)
+                self.refresh_timer.start(10)  # 30帧/秒
+
+            def paintEvent(self, event):
+                painter = QtGui.QPainter(self)
+                painter.setRenderHint(QtGui.QPainter.Antialiasing)
+
+                # 计算中心矩形区域（占画布60%空间）
+                canvas_size = self.size()
+                rect_width = canvas_size.width() * 0.6 - 20
+                rect_height = canvas_size.height() * 0.6
+                rect_x = (canvas_size.width() - rect_width) / 2
+                rect_y = (canvas_size.height() - rect_height) / 2
+                main_rect = QtCore.QRectF(rect_x, rect_y, rect_width, rect_height)
+
+                # 绘制主矩形
+                painter.setPen(QtGui.QPen(QtGui.QColor(200, 200, 200), 2))
+                painter.drawRect(main_rect)
+
+                # 绘制频谱条形图
+                num_bars = 50  # 条形数量
+                bar_spacing = 2  # 条形间距
+                bar_width = (rect_width - (num_bars - 1) * bar_spacing) / num_bars
+
+                # 生成模拟频谱数据（正弦波叠加）
+                heights = self.generate_spectrum_heights(num_bars, rect_height)
+
+                # 创建渐变效果
+                gradient = QtGui.QLinearGradient(0, main_rect.top(), 0, main_rect.bottom())
+                gradient_color = self.config.configget('gradient_color')
+                if gradient_color:
+                    for item in gradient_color:
+                        gradient.setColorAt(item['y'], QtGui.QColor(*item['color']))
+                else:
+                    top = [255, 233, 233, 190]
+                    btn = [255, 82 , 140, 190]
+                    gradient.setColorAt(0, QtGui.QColor(*top))  # 顶部蓝色
+                    gradient.setColorAt(1, QtGui.QColor(*btn))  # 底部绿色
+
+                # 绘制每个条形
+                for i in range(num_bars):
+                    # 计算条形位置
+                    x = main_rect.left() + i * (bar_width + bar_spacing)
+                    current_height = heights[i] * rect_height * 0.8  # 高度缩放
+
+                    # 创建条形路径
+                    bar_rect = QtCore.QRectF(
+                        x,
+                        main_rect.bottom() - current_height,
+                        bar_width,
+                        current_height
+                    )
+
+                    # 绘制渐变填充条形
+                    painter.fillRect(bar_rect, gradient)
+
+                    # 绘制条形边框
+                    painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 50), 0.5))
+                    painter.drawRect(bar_rect)
+
+                # 左上角十字准星
+                cross_size = 20
+                painter.setPen(QtGui.QPen(QtGui.QColor(255, 120, 180), 2))
+                painter.drawLine(
+                    main_rect.left() - cross_size, main_rect.top(),
+                    main_rect.left() + cross_size, main_rect.top()
+                )
+                painter.drawLine(
+                    main_rect.left(), main_rect.top() - cross_size,
+                    main_rect.left(), main_rect.top() + cross_size
+                )
+
+                # 右下角双向箭头
+                arrow_size = 15
+                # 横向箭头
+                h_arrow = QtCore.QPointF(main_rect.right(), main_rect.bottom() + 30)
+                painter.drawLine(h_arrow.x() - arrow_size, h_arrow.y(),
+                               h_arrow.x() + arrow_size, h_arrow.y())
+                painter.drawPolygon(
+                    QtGui.QPolygonF([
+                        h_arrow + QtCore.QPointF(arrow_size, 0),
+                        h_arrow + QtCore.QPointF(arrow_size/2, -arrow_size/2),
+                        h_arrow + QtCore.QPointF(arrow_size/2, arrow_size/2)
+                    ])
+                )
+                painter.drawPolygon(
+                    QtGui.QPolygonF([
+                        h_arrow + QtCore.QPointF(-arrow_size, 0),  # X轴镜像
+                        h_arrow + QtCore.QPointF(-arrow_size / 2, arrow_size / 2),  # Y轴镜像
+                        h_arrow + QtCore.QPointF(-arrow_size / 2, -arrow_size / 2)  # Y轴镜像
+                    ])
+                )
+
+                # 纵向箭头
+                v_arrow = QtCore.QPointF(main_rect.right() + 30, main_rect.bottom())
+                painter.drawLine(v_arrow.x(), v_arrow.y() - arrow_size,
+                               v_arrow.x(), v_arrow.y() + arrow_size)
+                painter.drawPolygon(
+                    QtGui.QPolygonF([
+                        v_arrow + QtCore.QPointF(0, arrow_size),
+                        v_arrow + QtCore.QPointF(-arrow_size/2, arrow_size/2),
+                        v_arrow + QtCore.QPointF(arrow_size/2, arrow_size/2)
+                    ])
+                )
+                painter.drawPolygon(
+                    QtGui.QPolygonF([
+                        v_arrow + QtCore.QPointF(0, -arrow_size),
+                        v_arrow + QtCore.QPointF(arrow_size/2, -arrow_size/2),
+                        v_arrow + QtCore.QPointF(-arrow_size/2, -arrow_size/2)
+                    ])
+                )
+
+            def generate_spectrum_heights(self, num_bars, max_height):
+                """生成动态频谱高度数据"""
+                import math
+                heights = []
+                timestamp = time.time() * 5  # 时间因子产生动画效果
+
+                # 正弦波叠加算法
+                for i in range(num_bars):
+                    # 基频
+                    base = math.sin(i * 0.3 + timestamp) * 0.5 + 0.5
+
+                    # 高频分量
+                    high_freq = math.sin(i * 2 + timestamp * 2) * 0.2
+
+                    # 低频分量
+                    low_freq = math.sin(i * 0.1 + timestamp * 0.5) * 0.3
+
+
+
+                    # 合成高度值
+                    height = (base * 0.5 + high_freq + low_freq)
+                    height = max(0, min(1.0, height))  # 限制在0-1范围
+
+                    heights.append(height)
+
+                return heights
+            def _refresh_animation(self):
+                """触发界面刷新"""
+                self.update()
+
+        # 创建控件
+        preview = PreviewCanvas(self.config, dialog)
+        preview.setFixedSize(600, 350)
+
+        # 创建输入框
+        input_style = """
+            QSpinBox {
+                min-width: 80px;
+                max-width: 100px;
+                border: 1px solid #00FF00;
+                background: rgba(0,0,0,150);
+                color: #00FF00;
+            }
+        """
+
+        x_input = QtWidgets.QSpinBox(dialog)  # 关键修改：显式设置父对象
+        y_input = QtWidgets.QSpinBox(dialog)
+        w_input = QtWidgets.QSpinBox(dialog)
+        h_input = QtWidgets.QSpinBox(dialog)
+
+        for box in [x_input, y_input, w_input, h_input]:
+            # box.setStyleSheet(input_style)
+            box.setRange(-9999, 9999)
+            box.setSingleStep(1)
+
+        # 初始化数值
+        current_offset = self.config.configget('win_wallpaper_xywh_offset')
+        x_input.setValue(current_offset[0])
+        y_input.setValue(current_offset[1])
+        w_input.setValue(current_offset[2])
+        h_input.setValue(current_offset[3])
+
+        # 布局控件
+        def reposition_inputs():
+            preview_geo = preview.geometry()
+            center = preview_geo.center()
+
+            # X输入框：主矩形上方偏移
+            x_input.move(center.x() - 130, preview_geo.top() + 20)
+            # Y输入框：主矩形左侧偏移
+            y_input.move(preview_geo.left(), center.y() - 60)
+            # W输入框：主矩形下方偏移
+            w_input.move(center.x() + 20, preview_geo.bottom() - 50)
+            # H输入框：主矩形右侧偏移
+            h_input.move(preview_geo.right() - 115, center.y() + 40)
+
+
+
+        # 值变更处理
+        def update_offset():
+            if self.mouse_state:
+                # 禁止在移动模式下更改壁纸模式
+                QMessageBox.warning(self.win, "警告", "请先完成窗口移动，再应用壁纸偏移。")
+                return
+            new_offset = [
+                x_input.value(),
+                y_input.value(),
+                w_input.value(),
+                h_input.value()
+            ]
+            self.config.configset('win_wallpaper_xywh_offset', new_offset)
+            if self.config.configget('win_wallpaper'):
+                self.set_as_wallpaper()
+
+        # 创建确认按钮
+        btn_confirm = QtWidgets.QPushButton("应用")
+        btn_confirm.clicked.connect(update_offset)
+
+        # 窗口显示时重新定位输入框
+        dialog.showEvent = lambda e: reposition_inputs()
+
+        # 主布局
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.addWidget(preview)
+        layout.addWidget(btn_confirm)
+
+
+        self.app.setQuitOnLastWindowClosed(False)
+        # 独立事件循环管理
+        loop = QtCore.QEventLoop()
+        dialog.finished.connect(loop.quit)
+        dialog.show()
+        loop.exec_()  # 局部事件循环
+        self.app.setQuitOnLastWindowClosed(True)  # 恢复默认设置
+
+    def set_windows_bottom(self):
+        """置窗口在屏幕底部"""
+        window = self.win.windowHandle()
+        if window:
+            # 定义Windows API常量
+            HWND_BOTTOM = wintypes.HWND(1)  # 关键修正：正确类型转换
+            SWP_NOSIZE = 0x0001
+            SWP_NOMOVE = 0x0002
+            SWP_NOACTIVATE = 0x0010
+
+            # 获取有效窗口句柄
+            hwnd = wintypes.HWND(int(window.winId()))  # 类型安全转换
+
+            # 调用系统API
+            ctypes.windll.user32.SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0, 0, 0, 0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            )
+    def tray_activated(self, reason):
+        """托盘图标激活事件"""
+        if reason == QtWidgets.QSystemTrayIcon.DoubleClick:
+            # 双击托盘图标显示/隐藏窗口
+            if self.win.isVisible():
+                self.win.hide()
+            else:
+                self.win.show()
+                self.win.raise_()
+                self.win.activateWindow()
+
+    def show_visual_prompt(self, message, duration=2000):
+        """在窗口中央显示可视化提示"""
+        try:
+            # 创建提示标签（关键修改：使用独立窗口）
+            self.prompt_label = QtWidgets.QLabel()
+
+            # 必须设置的窗口标志（关键修复1）
+            self.prompt_label.setWindowFlags(
+                QtCore.Qt.ToolTip |
+                QtCore.Qt.FramelessWindowHint |
+                QtCore.Qt.WindowStaysOnTopHint |
+                QtCore.Qt.WindowTransparentForInput |  # 透明化输入
+                QtCore.Qt.WindowDoesNotAcceptFocus
+            )
+
+            # 透明背景设置（关键修复2）
+            self.prompt_label.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+
+            # 设置醒目的文字样式（调整颜色对比度）
+            self.prompt_label.setStyleSheet("""
+                QLabel {
+                    color: pink;
+                    font: bold 28px;
+                    background-color: rgba(0, 0, 0, 180);
+                    border-radius: 15px;
+                    padding: 20px;
+                }
+            """)
+
+            self.prompt_label.setAlignment(QtCore.Qt.AlignCenter)
+            self.prompt_label.setText(message)
+            self.prompt_label.adjustSize()
+
+            # 定位到主窗口中心（关键修复3）
+            main_geo = self.win.geometry()
+            self.prompt_label.move(
+                main_geo.center().x() - self.prompt_label.width()//2,
+                main_geo.center().y() - self.prompt_label.height()//2
+            )
+
+            # 必须先show后启动动画（关键修复4）
+            self.prompt_label.show()
+
+            # 动画设置
+            self.animation = QtCore.QPropertyAnimation(self.prompt_label, b"windowOpacity")
+            self.animation.setDuration(1000)
+            self.animation.setStartValue(1.0)
+            self.animation.setEndValue(0.0)
+
+            # 定时器链式调用（关键修复5）
+            QtCore.QTimer.singleShot(duration - 1000, lambda:
+                self.animation.start()
+            )
+            QtCore.QTimer.singleShot(duration, lambda: (
+                self.prompt_label.deleteLater(),
+                self.prompt_label.close()
+            ))
+        except Exception as e:
+            traceback.print_exc()
+            print(f"可视化提示异常：{e}")
+
+== style.py ==
+from get_res import get_res_path
+fxg = '\\'
+yes_check_img = f"image: url('{get_res_path('icos/yes.png').replace(fxg, '/')}');"
+style = """
+QLabel.item { 
+    min-width: 120px; 
+    max-width: 120px; 
+}
+
+
+
+QSpinBox, QDoubleSpinBox { 
+    min-width: 100px; 
+}
+
+/* 🎀 樱粉透明主题 by 一只黄小娥  */
+QWidget {
+    font-family: "Microsoft Yahei";
+    font-size: 12pt;
+    color: #5E5E5E;
+    background: rgba(255, 246, 246, 0.95);
+}
+
+/* 面板 */
+QScrollArea, QDialog {
+    background: rgba(255, 246, 246, 0.95);
+
+}
+
+/* 樱花粉控件 */
+QPushButton {
+    font: Microsoft Yahei;
+    font-weight: bold;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #FFB6C1, stop:1 #FF9AA2);
+    border-radius: 5px;
+    padding: 6px 10px;
+    color: white;
+    border: 1px solid #FFA7B2;
+}
+QPushButton:hover { background: #FF9AA2; }
+QPushButton:pressed { background: #FF7F8A; }
+
+/* 透明输入框 */
+QSpinBox, QDoubleSpinBox, QComboBox {
+    background: rgba(255, 255, 255, 0.3);
+    border: 3px solid #FFC0CB;
+    border-radius: 4px;
+    padding: 2px;
+    selection-background-color: #FFB6C1;
+}
+QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+    border: 2px solid #FF6B7E;
+}
+
+/* 樱花滑块 */
+QSlider::groove:horizontal {
+    height: 6px;
+    background: rgba(255, 192, 203, 0.3);
+    border-radius: 3px;
+}
+QSlider::handle:horizontal {
+    background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
+        fx:0.5, fy:0.5, stop:0 #FFB6C1, stop:1 #FF9AA2);
+    width: 16px;
+    margin: -5px 0;
+    border-radius: 8px;
+    border: 1px solid #FFA7B2;
+}
+
+/* 渐变色标题 */
+QLabel.section_title {
+    font-size: 16px;
+    font-weight: bold;
+    color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #FF6B7E, stop:1 #FF9AA2);
+
+}
+
+/* 果冻感复选框 */
+
+QCheckBox::indicator {
+    background: rgba(0,0,0,0);
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border: 2px solid #FF9AA2;
+}
+QCheckBox::indicator:checked {
+
+""" + yes_check_img + """
+
+}
+/* 樱花滚动条 */
+QScrollBar:vertical {
+    background: rgba(255, 238, 238, 0.8);
+    width: 10px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(255, 182, 193, 0.6);
+    border-radius: 4px;
+    min-height: 30px;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    background: transparent;
+}
+
+/* 粉彩数值标签 */
+QLabel.fps_label {
+    font: Microsoft Yahei;
+    font-weight: bold;
+    font-size: 14px;
+    border-radius: 3px;
+    width: 20px;
+    margin-right: 3px;
+}
+
+/* 柔光按钮选中态 */
+QPushButton[flat="false"]:checked {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #FF9AA2, stop:1 #FF7F8A);
+    box-shadow: 0 2px 4px rgba(255, 122, 136, 0.3);
+}
+"""
+
+
+== tools.py ==
+import subprocess
+import sys
+import threading
+import time
+import win_precise_time as wps
+from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume
+import pythoncom
+import ctypes
+
+
+def get_default_playback_id():
+    """精准获取系统当前默认播放设备ID"""
+    pythoncom.CoInitialize()  # 初始化COM库
+    try:
+        # 获取默认音频端点
+        devices = AudioUtilities.GetSpeakers()
+        return devices.GetId()
+    except Exception as e:
+        print(f"音频API访问失败: {str(e)}")
+        return None
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def restart(quit_queue):
+    """重启"""
+    print(f"{[sys.executable] + sys.argv}")
+    subprocess.Popen([sys.executable] + sys.argv)
+
+    quit_queue.put(None) # 通知show窗口退出，完成整个进程的退出
+    print("重启成功" ,"xxxxxxxxxxxx"*100)
+    time.sleep(1)
+    # os._exit(0)
+    # sys.exit(0)
+
+
+def check_restart(restart_queue, quit_queue):
+    """检测子进程的重启请求"""
+    def func():
+        msg = restart_queue.get()
+        # if msg == 'restart':
+        restart(quit_queue)
+    threading.Thread(target=func, daemon=True).start()
+
+
+def truncate_fast(value: float, decimals=3):
+    """
+    截断小数
+    """
+    n = 10 ** decimals
+    value *= n
+    return int(value) / n
+
+def sleep_plus(seconds):
+    """睡眠"""
+    start = time.perf_counter()
+    wps.sleep(seconds)
+    elapsed = time.perf_counter() - start
+
+    print(f"目标: {seconds:.6f}s, 实际: {elapsed:.6f}s, 误差: {(elapsed - seconds) * 1000:.3f}ms")
+
+
+
+# 加载 Windows 多媒体库
+winmm = ctypes.WinDLL('winmm')
+
+
+# 定义结构体
+class TIMECAPS(ctypes.Structure):
+    _fields_ = [('wPeriodMin', ctypes.c_uint),
+                ('wPeriodMax', ctypes.c_uint)]
+
+
+def set_high_timer_resolution():
+    """设置高精度计时器分辨率"""
+    caps = TIMECAPS()
+    winmm.timeGetDevCaps(ctypes.byref(caps), ctypes.sizeof(caps))
+
+    # 设置最高可用分辨率（通常为1ms）
+    resolution = caps.wPeriodMin
+    winmm.timeBeginPeriod(resolution)
+    return resolution
+
+
+def reset_timer_resolution(resolution):
+    """恢复默认计时器分辨率"""
+    winmm.timeEndPeriod(resolution)
+
+
+== wallpaper_tools.py ==
+import ctypes
+
+import win32api
+import win32con
+import win32gui
+
+
+def set_windows_as_wallpaper(my_win_hwnd):
+    """
+    将指定窗口置于壁纸层，支持最新版的windows系统。
+    旧版的只能使用分裂法，在Progman创建WorkerW并附加不会显示；新版系统不能分裂只能直接在Progman创建WorkerW并附加。
+    :param my_win_hwnd: 需要放置在壁纸层的窗口句柄
+    :return: None or str: 错误信息，目前None表示使用旧版的方法，str表示使用新版的方法
+    """
+    Progman = win32gui.FindWindow("Progman", "Program Manager")
+
+    # 尝试使用旧版的方法让桌面窗口分裂
+    win32gui.SendMessageTimeout(Progman, 0x052C, 0, None, 0, 0x03E8)
+    win32gui.SendMessageTimeout(Progman, 0x052C, 0xD, None, 0, 0x03E8)
+    win32gui.SendMessageTimeout(Progman, 0x052C, 0xD, 1, 0, 0x03E8)
+
+    top_WorkerW = None # 分裂后SHELLDLL_DefView的父窗口：WorkerW
+    SHELLDLL_DefView = None # SHELLDLL_DefView
+    first_WorkWs = None # 第一个WorkerW窗口句柄，用于防止无限查找
+    old_target_WorkerW = None # 旧版的附加目标WorkerW
+    t = None # 错误信息，目前None表示使用旧版的方法，str表示使用新版的方法
+
+    while True:
+        top_WorkerW = win32gui.FindWindowEx(None, top_WorkerW, "WorkerW", None)
+        if top_WorkerW == first_WorkWs:
+            t = '找不到桌面图标层级的窗口！'
+            # raise Exception(t)
+            break
+        if first_WorkWs is None:
+            first_WorkWs = top_WorkerW
+        if not top_WorkerW:
+            continue
+        SHELLDLL_DefView = win32gui.FindWindowEx(top_WorkerW, None, "SHELLDLL_DefView", None)
+        if not SHELLDLL_DefView:
+            continue
+
+        old_target_WorkerW = win32gui.FindWindowEx(None, top_WorkerW, "WorkerW", None)
+        print('WorkerW: ', hex(top_WorkerW))
+        print('SHELLDLL_DefView: ', hex(SHELLDLL_DefView))
+        print('WorkerW: ', hex(old_target_WorkerW))
+        break
+    if not old_target_WorkerW:
+        # 新版windows的方法
+        print('使用新版的方法')
+        # 在Progman下查找是否已存在WorkerW，实测wallpape、live2d壁纸软件也是在这个WorkerW下附加的，防止重复创建。
+        new_workerw = win32gui.FindWindowEx(Progman, None, "WorkerW", None)
+        if not new_workerw:
+            # 如果没有WorkerW，则创建
+            new_workerw = create_workerw(Progman)
+        ctypes.windll.user32.SetParent(my_win_hwnd, new_workerw)
+    else:
+        print('使用旧版的方法')
+        # 直接附加到分裂后的WorkerW下
+        ctypes.windll.user32.SetParent(my_win_hwnd, old_target_WorkerW)
+        # 确保窗口在壁纸层
+        ctypes.windll.user32.SetWindowPos(
+            my_win_hwnd, SHELLDLL_DefView, 0, 0, 0, 0,
+            0x0001 | 0x0002
+        )
+
+    return t
+
+
+
+def create_workerw(parent_hwnd):
+    # 1. 注册WorkerW类的窗口样式（需管理员权限）
+    wc = win32gui.WNDCLASS()
+    wc.hInstance = win32api.GetModuleHandle(None)
+    wc.lpszClassName = "WorkerW"
+    wc.style = win32con.CS_VREDRAW | win32con.CS_HREDRAW
+    wc.lpfnWndProc = lambda hwnd, msg, wParam, lParam: win32gui.DefWindowProc(hwnd, msg, wParam, lParam)
+    class_atom = win32gui.RegisterClass(wc)
+
+    # 2. 创建WorkerW窗口（需特殊参数）
+    rect = win32gui.GetClientRect(parent_hwnd)
+    width = rect[2] - rect[0]
+    height = rect[3] - rect[1]
+    hwnd = win32gui.CreateWindowEx(
+        win32con.WS_EX_LAYERED | win32con.WS_EX_TOOLWINDOW,
+        class_atom,
+        "",
+        win32con.WS_CHILD | win32con.WS_VISIBLE | win32con.WS_CLIPSIBLINGS,
+        0, 0, width, height,
+        parent_hwnd,
+        None,
+        wc.hInstance,
+        None
+    )
+
+    return hwnd
+
+if __name__ == '__main__':
+    set_windows_as_wallpaper(0x41920)
+

@@ -1,0 +1,117 @@
+{
+    "is_locked": true,
+    "win_top": true,
+    "win_wallpaper": true,
+    "win_wallpaper_full_screen": false,
+    "win_wallpaper_xywh_offset": [
+        0,
+        0,
+        0,
+        0
+    ],
+    "win_size": [
+        1000,
+        450
+    ],
+    "win_xy": [
+        960,
+        581
+    ],
+    "hight_fps": false,
+    "target_fps": 170,
+    "jump_frame": 5,
+    "full_screen_detect": true,
+    "maximized_screen_detect": true,
+    "exclude_window": [
+        "Program Manager",
+        "Microsoft Text Input Application"
+    ],
+    "exclude_window_maximize": [],
+    "screen_detect_time": 3,
+    "driver_chunk": 128,
+    "target_fft_size": 4096,
+    "target_fft_fps": 170,
+    "target_rate": 48000,
+    "window_beta": 8,
+    "use_max_num": 2,
+    "fft_window_size": 50,
+    "alpha": 0.8,
+    "max_alpha": 0.9,
+    "pl_start": 50,
+    "pl_end": 16000,
+    "log_points": 130,
+    "gradient_max_height": 0.58,
+    "gradient_min_height": 0.28,
+    "gradient_color_top": [
+        255,
+        255,
+        255,
+        190
+    ],
+    "gradient_color_bottom": [
+        255,
+        82,
+        140,
+        190
+    ],
+    "gradient_color": [
+        {
+            "pos": 0.0,
+            "color": [
+                255,
+                233,
+                233,
+                190
+            ]
+        },
+        {
+            "pos": 0.61,
+            "color": [
+                255,
+                222,
+                233,
+                190
+            ]
+        },
+        {
+            "pos": 0.82,
+            "color": [
+                255,
+                82,
+                140,
+                190
+            ]
+        },
+        {
+            "pos": 1.0,
+            "color": [
+                255,
+                82,
+                140,
+                190
+            ]
+        }
+    ],
+    "gradient_width": 0.7,
+    "peak_bars_show": true,
+    "peak_bars_color": [
+        255,
+        255,
+        255,
+        150
+    ],
+    "peak_bars_width": 0.7,
+    "peak_h": 0.5,
+    "peak_decay_speed_g": 60,
+    "ball_show": false,
+    "ball_speed": 0.1,
+    "ball_size": 6,
+    "ball_color": [
+        255,
+        255,
+        255,
+        200
+    ],
+    "emit_threshold": 0.3,
+    "emit_threshold2": 0.02
+}

@@ -1,0 +1,74 @@
+{
+    "widget_alpha": 0.6,
+    "block_alpha": 0.65,
+    "bg_image": null,
+    "check_img": null,
+    "app_font": "Microsoft Yahei",
+    "config_background": [
+        35,
+        40,
+        45
+    ],
+    "config_title_color": [
+        180,
+        190,
+        200
+    ],
+    "config_item_title_color": [
+        150,
+        160,
+        170
+    ],
+    "config_elem_color_1": [
+        160,
+        170,
+        180
+    ],
+    "config_elem_color_2": [
+        180,
+        190,
+        200
+    ],
+    "config_elem_color_3": [
+        130,
+        140,
+        150
+    ],
+    "top_win_default_main_color": [
+        170,
+        180,
+        190
+    ],
+    "status_edited": [
+        255,
+        165,
+        0
+    ],
+    "status_success": [
+        0,
+        200,
+        83
+    ],
+    "status_error": [
+        213,
+        0,
+        0
+    ],
+    "default_text_size": 12,
+    "section_title_size": 18,
+    "tip_text_size": 12,
+    "block_border_radius": 3,
+    "block_border_width": 1,
+    "reaction_border_radius": 5,
+    "reaction_small_border_radius": 5,
+    "reaction_default_border_width": 1,
+    "reaction_2x_border_width": 2,
+    "reaction_4x_border_width": 4,
+    "edit_border_radius": 4,
+    "edit_border_width": 2,
+    "theme_name": "石墨灰",
+    "custom_themes": {
+        "自定义": {}
+    },
+    "group_title_size": 14
+}
