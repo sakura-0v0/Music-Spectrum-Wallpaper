@@ -6,6 +6,8 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 
+# 数据无关的中间量缓存：key 完全由配置决定
+_fft_setup_cache = {}
 
 
 def run_fft_process(
@@ -24,9 +26,9 @@ def run_fft_process(
         ),
     )
 
-
     fft_process_left.start()
     return fft_process_left
+
 
 def fft_process_loop(
         fft_in_queue,
@@ -48,7 +50,6 @@ def fft_process_loop(
             right_rms = np.sqrt(np.mean(data[1] ** 2))
             right_percent = right_rms / max_amplitude * 143.88
 
-            # print(f"当前音量(L): {left_percent:.1f}% | (R): {right_percent:.1f}%")
             # 执行FFT
             left_fft = fft(data[0], **event)
             right_fft = fft(data[1], **event)
@@ -68,10 +69,70 @@ def fft_process_loop(
             traceback.print_exc()
         finally:
             fft_in_queue.task_done()
-        #     fft_out_queue.put(result)
 
     print('quit_process_fft-------------------')
-    # sys.exit(0)
+
+
+def _get_fft_setup(data_len, window_beta, target_rate, target_freqs, use_max_num):
+    """
+    获取（或构建）数据无关的中间量。这些量只依赖配置，不依赖音频数据。
+    """
+    key = (
+        data_len,
+        window_beta,
+        target_rate,
+        target_freqs.tobytes(),
+        use_max_num,
+    )
+    cached = _fft_setup_cache.get(key)
+    if cached is not None:
+        return cached
+
+    # 时域加窗
+    window = np.kaiser(data_len, window_beta)
+    compensation = 1.0 / np.mean(window)
+
+    # 频率轴
+    a = np.fft.fftfreq(data_len, 1 / target_rate)
+    pos_mask = a >= 0
+    pos_freqs = a[pos_mask]
+
+    # 对数频率仓边界（与原逻辑一致）
+    log_freqs = np.log(target_freqs + 1e-10)
+    freq_bins = np.exp(np.convolve(log_freqs, [0.5, 0.5], mode='valid'))
+    freq_bins = np.insert(freq_bins, 0, 0)
+    freq_bins = np.append(freq_bins, np.inf)
+    lefts, rights = freq_bins[:-1], freq_bins[1:]
+
+    start_idx = np.searchsorted(pos_freqs, lefts, side='left')
+    end_idx = np.searchsorted(pos_freqs, rights, side='left')
+    n_in_band = end_idx - start_idx
+
+    # 复现原循环里"use_max 一旦为 True 就不再回退"的粘性行为。
+    # 原条件：走 spline 需要 not use_max and (n_in_band <= use_max_num or i == 0)。
+    # 因此第一个走 max 的索引 = 第一个 i != 0 且 n_in_band[i] > use_max_num 的位置。
+    trigger = n_in_band > use_max_num
+    trigger[0] = False  # i == 0 永远走 spline
+    use_max_arr = np.maximum.accumulate(trigger)
+    if use_max_arr.any():
+        first_max_idx = int(np.argmax(use_max_arr))
+    else:
+        first_max_idx = len(target_freqs)
+
+    setup = {
+        'window': window,
+        'compensation': compensation,
+        'pos_mask': pos_mask,
+        'pos_freqs': pos_freqs,
+        'start_idx': start_idx,
+        'end_idx': end_idx,
+        'first_max_idx': first_max_idx,
+        'n_total': len(target_freqs),
+        # reduceat 要求参与归约的频带都非空；否则回退循环
+        'max_bands_nonempty': bool(np.all(n_in_band[first_max_idx:] > 0)),
+    }
+    _fft_setup_cache[key] = setup
+    return setup
 
 
 def fft(
@@ -82,65 +143,46 @@ def fft(
         use_max_num,
         *args, **kwargs
 ):
-    """向量化改进版FFT能量密度计算"""
-    # 时域加窗处理
-    window = np.kaiser(len(data), window_beta)
-    compensation = 1.0 / np.mean(window)
-    fft_data = np.fft.fft(data * window * compensation)
-    a = np.fft.fftfreq(len(data), 1 / target_rate)
-    pos_mask = a >= 0
+    """向量化改进版FFT能量密度计算（与原逻辑等价）"""
+    target_freqs = np.asarray(target_freqs, dtype=np.float64)
+    s = _get_fft_setup(
+        len(data), window_beta, target_rate, target_freqs, use_max_num
+    )
 
+    # 加窗 + FFT
+    fft_data = np.fft.fft(data * s['window'] * s['compensation'])
+    pos_mag = np.abs(fft_data[s['pos_mask']]) / len(data) * 2
 
-    # 频率参数预处理
-    pos_freqs = a[pos_mask]
-    pos_mag = np.abs(fft_data[pos_mask]) / len(data) * 2
+    target_energy = np.empty(s['n_total'])
+    first_max = s['first_max_idx']
 
-    # 创建频率仓
-    log_freqs = np.log(target_freqs + 1e-10)
-    freq_bins = np.exp(np.convolve(log_freqs, [0.5, 0.5], mode='valid'))
+    # 第一段：样条插值。一次 cs(array) 调用代替逐点的 cs(scalar)
+    if first_max > 0:
+        cs = CubicSpline(s['pos_freqs'], pos_mag, bc_type='not-a-knot')
+        target_energy[:first_max] = cs(target_freqs[:first_max])
 
-    freq_bins = np.insert(freq_bins, 0, 0)
-    freq_bins = np.append(freq_bins, np.inf)
-    lefts, rights = freq_bins[:-1], freq_bins[1:]
-
-    # 预处理插值对象
-    cs = CubicSpline(pos_freqs, pos_mag, bc_type='not-a-knot')
-    start_idx = np.searchsorted(pos_freqs, lefts, side='left')
-    end_idx = np.searchsorted(pos_freqs, rights, side='left')
-    # 计算每个频带的能量
-    # use_max_num = 2  # 频带内点的数量阈值
-    target_energy = np.zeros(len(target_freqs))
-    use_max = False
-    for i, target_freq in enumerate(target_freqs):
-        n_in_band = end_idx[i] - start_idx[i]
-        # print(f"目标频率: {target_freqs[i]} Hz")
-        # if n_in_band > 0:
-        #     # 获取频带内的所有频率点
-        #     band_freqs = pos_freqs[start_idx[i]:end_idx[i]]
-        #     band_mags = pos_mag[start_idx[i]:end_idx[i]]
-        #
-        #     # 打印频率点详细信息
-        #     print("包含的频率点:")
-        #     for j, (freq, mag) in enumerate(zip(band_freqs, band_mags)):
-        #         print(f"  #{j + 1}: {freq} Hz, 幅值: {mag:.4f}")
-
-        # 根据频带内点数选择计算方法
-        if not use_max and (n_in_band <= use_max_num or i == 0):
-            # 使用三次样条插值计算频带中点能量
-            target_energy[i] = cs(target_freq)
+    # 第二段：频带内取 max
+    if first_max < s['n_total']:
+        starts = s['start_idx'][first_max:]
+        ends = s['end_idx'][first_max:]
+        if s['max_bands_nonempty']:
+            # 频带连续：ends[i] == starts[i+1]，所以 reduceat 用 starts 作段起点即可
+            sub = pos_mag[starts[0]:ends[-1]]
+            rel_starts = starts - starts[0]
+            target_energy[first_max:] = np.maximum.reduceat(sub, rel_starts)
         else:
-            # if not use_max:
-            #     print(target_freq)
-            use_max = True
-            # 取频带内所有点的最大值
-
-            target_energy[i] = np.max(pos_mag[start_idx[i]:end_idx[i]]) #*weights)
+            # 有空频带时回退循环，保持与原逻辑一致
+            for j, i in enumerate(range(first_max, s['n_total'])):
+                target_energy[i] = np.max(pos_mag[starts[j]:ends[j]])
 
     return target_energy
 
-middle_fft_data_list = [] # 用于存放滑动窗口的FFT数据
+
+middle_fft_data_list = []  # 用于存放滑动窗口的FFT数据
 left_volume_history = []
 right_volume_history = []
+
+
 def update_fft_data(
     middle_fft,
     left_percent,
@@ -155,51 +197,35 @@ def update_fft_data(
     alpha,
     max_alpha,
     data_pipe,
-
 ):
     global middle_fft_data_list
-    # 新增：音量历史数据存储
-    global left_volume_history, right_volume_history  # 新增全局变量
+    global left_volume_history, right_volume_history
 
-    # 抽象核心算法为局部函数
     def process_smoothing(history_list, new_value, window_size, alpha, axis=None):
         """统一处理滑动窗口维护和平滑值计算"""
-        # 1. 添加新值
         history_list.append(new_value)
-
-        # 2. 维护窗口长度
         if len(history_list) > window_size:
             history_list = history_list[-window_size:]
-
-        # 3. 计算加权平均
         weights = alpha ** np.arange(len(history_list))[::-1]
         smoothed = np.average(history_list, axis=axis, weights=weights)
-
         return history_list, smoothed
 
     # ==== 音量处理 ====
-
-    # 左声道处理
     left_volume_history, smooth_left = process_smoothing(
         left_volume_history, left_percent, fft_window_size, alpha
     )
-
-    # 右声道处理
     right_volume_history, smooth_right = process_smoothing(
         right_volume_history, right_percent, fft_window_size, alpha
     )
 
-    # 更新共享变量
     left_volume_value.value = max(smooth_left, left_percent * max_alpha)
     right_volume_value.value = max(smooth_right, right_percent * max_alpha)
 
     # ==== FFT数据处理 ====
-    # 中间频谱处理（复用相同算法）
     middle_fft_data_list, a_middle = process_smoothing(
         middle_fft_data_list, middle_fft, fft_window_size, alpha, axis=0
     )
 
-    # ==== 后续处理保持原样 ====
     current_data = middle_fft_data_list[-1]
     magnitude_array = 20 * np.log10(a_middle + 1e-10)
     data_array = 20 * max_alpha * np.log10(np.maximum(current_data, 0) + 1e-10)

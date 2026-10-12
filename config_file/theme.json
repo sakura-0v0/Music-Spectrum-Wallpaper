@@ -1,43 +1,43 @@
 {
-    "widget_alpha": 0.6,
-    "block_alpha": 0.65,
+    "widget_alpha": 0.0,
+    "block_alpha": 0.85,
     "bg_image": null,
     "check_img": null,
     "app_font": "Microsoft Yahei",
     "config_background": [
-        35,
-        40,
-        45
+        255,
+        246,
+        246
     ],
     "config_title_color": [
-        180,
-        190,
-        200
+        255,
+        154,
+        162
     ],
     "config_item_title_color": [
-        150,
-        160,
-        170
+        122,
+        91,
+        96
     ],
     "config_elem_color_1": [
-        160,
-        170,
-        180
+        255,
+        154,
+        162
     ],
     "config_elem_color_2": [
-        180,
-        190,
-        200
+        255,
+        182,
+        193
     ],
     "config_elem_color_3": [
-        130,
-        140,
-        150
+        255,
+        125,
+        135
     ],
     "top_win_default_main_color": [
-        170,
-        180,
-        190
+        255,
+        120,
+        180
     ],
     "status_edited": [
         255,
@@ -66,7 +66,7 @@
     "reaction_4x_border_width": 4,
     "edit_border_radius": 4,
     "edit_border_width": 2,
-    "theme_name": "石墨灰",
+    "theme_name": "小娥樱花",
     "custom_themes": {
         "自定义": {}
     },

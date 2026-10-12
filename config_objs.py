@@ -1,8 +1,7 @@
 import os
 
 from xiaoe_ui import StyleEngine, ConfigBridge
-
-from xiaoe_config_manager import Config
+cfgs: list[ConfigBridge] = []
 
 CONFIG_ROOT = "config_file"
 os.makedirs(CONFIG_ROOT, exist_ok=True)
@@ -102,11 +101,12 @@ def migrate_gradient_data(config):
         # 提示：如果 config 有 save 方法，可在此调用 config.save()
         # 例如：if hasattr(config, 'save'): config.save()
         print("渐变颜色配置已自动从旧格式 (y) 迁移到新格式 (pos)")
-config_manager = Config(
+config_manager = ConfigBridge(
     file_name=f"{CONFIG_ROOT}/config",
     default_config=DEFAULT_CONFIG
 )
-config = ConfigBridge(instance=config_manager)
+cfgs.append(config_manager)
+config = config_manager
 migrate_gradient_data(config)
 
 
@@ -118,9 +118,15 @@ QPushButton:disabled {
 }
     """
 )
-theme_cfg = ConfigBridge(instance=Config(
+theme_cfg = ConfigBridge(
     file_name=f"{CONFIG_ROOT}/theme",
-    default_config=engine.get_defaults())
+    default_config=engine.get_defaults()
 )
+cfgs.append(theme_cfg)
+
+
+def flush_cfgs():
+    for cfg in cfgs:
+        cfg.flush()
 
 

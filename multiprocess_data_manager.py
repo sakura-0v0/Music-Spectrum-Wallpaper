@@ -4,7 +4,7 @@ import threading
 from typing import Callable
 
 from xiaoe_config_manager import ConfigInMainProcessPipe
-from config_objs import config_manager
+from config_objs import config_manager, flush_cfgs
 from count_fps import CountFpsShare
 
 
@@ -96,10 +96,11 @@ class MultiProcessDataManager:
 
         self.main_config_process_sound.close()
         self.main_config_process_show.close()
-
+        flush_cfgs()
         for process in self.processes:
             process.join(3)
             kill_process(process)
+
 
 
 def kill_process(process: multiprocessing.Process):

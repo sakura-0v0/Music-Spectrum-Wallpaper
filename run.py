@@ -11,7 +11,7 @@ from xiaoe_ui import resolve_static, WinManager, uninstall_mouse_hook
 from xiaoe_ui.utils.to_china_text import to_china_text
 
 from xiaoe_config_manager import ConfigInChildProcessPipe
-from config_objs import engine, theme_cfg, config_manager
+from config_objs import engine, theme_cfg, config_manager, flush_cfgs
 from config_ui.main_win import App
 from driver import SoundDriver
 from fft_process import run_fft_process
@@ -46,6 +46,7 @@ class Main:
         s = self.app.exec()
         uninstall_mouse_hook()
         self.multiprocess_datas.wait_quit_thread.join(20)
+        flush_cfgs()
         print('quit_process_main_win')
         sys.exit(s)
 

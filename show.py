@@ -1,6 +1,4 @@
 import ctypes
-import traceback
-
 import threading
 import time
 from collections import deque
@@ -10,17 +8,15 @@ from typing import Callable
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtWidgets, QtGui, QtCore
-from PySide6.QtCore import QTimer, Signal, QRect
-from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtCore import QTimer, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout
-from xiaoe_ui import FramelessWin, WallpaperWinMixin, FramelessWinOpenGL
+from xiaoe_ui import WallpaperWinMixin, FramelessWinOpenGL
 
 from app_info import APP_NAME
 from count_fps import CountFps
 
 from get_res import get_res_path
-from wallpaper_tools import set_windows_as_wallpaper
-
 
 class GetColor:
     def __init__(
@@ -113,7 +109,7 @@ class Show(WallpaperWinMixin, FramelessWinOpenGL):
         fmt.setRenderableType(QtGui.QSurfaceFormat.OpenGL)
         QtGui.QSurfaceFormat.setDefaultFormat(fmt)
         pg.setConfigOptions(
-            useOpenGL=True,
+            # useOpenGL=True,
             background=None
         )
 

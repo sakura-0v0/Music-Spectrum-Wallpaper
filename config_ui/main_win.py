@@ -53,6 +53,7 @@ class App(MainWin):
         self.resize(900, 650)
         self.close_btn.hide()
         self.apply_all()
+        self.minimize_btn.hide()
         self._bind_restart_monitor()
         threading.Thread(
             target=self.check_show_main_win,
