@@ -1,6 +1,7 @@
 import ctypes
 import threading
 import time
+import traceback
 from collections import deque
 from ctypes import wintypes
 from typing import Callable
@@ -93,6 +94,8 @@ class Show(WallpaperWinMixin, FramelessWinOpenGL):
             min_w=80, min_h=50,
             on_top_with_global = False,
             cuantou=True,
+            geometry_config=self.config,
+            geometry_key="show_win_geometry"
         )
         # 初始化图形界面
 
@@ -130,10 +133,11 @@ class Show(WallpaperWinMixin, FramelessWinOpenGL):
         self.activateWindow()
         self.init_ui()
         self.init_tray()
-        self._load_config()
         self._edit_label.setText("拖动调整窗口大小 · 位置\n点击小键盘可微调位置")
-        if self.config.configget("win_wallpaper"):
-            self.init_wallpaper(default_show=True)
+        # if self.config.configget("win_wallpaper"):
+        #     self.init_wallpaper(default_show=True)
+        QTimer.singleShot(50, lambda :self.set_wallpaper_glob())
+
 
 
     def init_ui(self):
@@ -515,20 +519,20 @@ class Show(WallpaperWinMixin, FramelessWinOpenGL):
 
         self.wallpaper_action = QAction("壁纸模式", self)
         self.wallpaper_action.setCheckable(True)
+        self.wallpaper_action.setChecked(self.config.configget('win_wallpaper'))
         self.wallpaper_action.triggered.connect(
             self.set_wallpaper_checked
         )
         tray_menu.addAction(self.wallpaper_action)
-        self.wallpaper_action.setChecked(self.config.configget('win_wallpaper'))
-        QTimer.singleShot(50, lambda :self.set_as_wallpaper(first = True))
+
 
         tray_menu.addSeparator()
 
         self.wallpaper_action_fill_screen = QAction("壁纸全屏", self)
         self.wallpaper_action_fill_screen.setCheckable(True)
+        self.wallpaper_action_fill_screen.setChecked(self.config.configget('win_wallpaper_full_screen'))
         self.wallpaper_action_fill_screen.triggered.connect(self.set_wallpaper_full_screen)
         tray_menu.addAction(self.wallpaper_action_fill_screen)
-        self.wallpaper_action_fill_screen.setChecked(self.config.configget('win_wallpaper_full_screen'))
 
         # quit_action = tray_menu.addAction("壁纸偏移")
         # quit_action.triggered.connect(self.set_wallpaper_offset)
@@ -549,11 +553,7 @@ class Show(WallpaperWinMixin, FramelessWinOpenGL):
         # 托盘图标点击事件
         self.tray.activated.connect(self.tray_activated)
 
-    def enter_edit_mode(self):
-        super().enter_edit_mode()
 
-    def set_config_into_wallpaper_func(self,value):
-        self.config.configset('win_wallpaper', value)
 
     def toggle_lock(self, checked = None):
         """切换窗口锁定状态"""
@@ -598,41 +598,27 @@ class Show(WallpaperWinMixin, FramelessWinOpenGL):
         if not checked:
             self.set_windows_bottom()
 
-    def _load_config(self):
-        self.resize(*self.config.configget('win_size'))
-        win_xy = self.config.configget('win_xy')
-        self.true_xy = win_xy
-        if win_xy:
-            win_xy = self.apply_wallpaper_xy_offset(win_xy)
-            self.move(*win_xy)
-
-    def _save_config(self):
-        if not self.lock_status:
-            self.true_xy = self.x(), self.y()
-        self.config.configset('win_xy', self.true_xy)
-        self.config.configset('win_size', (self.width(), self.height()))
+    def set_wallpaper_glob(self, checked = None, full_screen = None):
+        self.set_as_wallpaper(
+            checked=checked if checked is not None else self.config.configget('win_wallpaper'),
+            full_screen=full_screen if full_screen is not None else self.config.configget('win_wallpaper_full_screen'),
+        )
 
     def set_wallpaper_checked(self, checked = None):
         self.config.configset("win_wallpaper", checked)
-        self.set_as_wallpaper(checked)
+        self.set_wallpaper_glob(checked = checked)
+
+
 
     def set_wallpaper_full_screen(self, checked = None):
-        if checked is not None:
-            if self.is_edit_mode:
-                # 禁止在移动模式下更改壁纸模式
-                QMessageBox.warning(self, "警告", "请先完成窗口移动，再切换壁纸全屏模式。")
-                self.wallpaper_action_fill_screen.setChecked(self.config.configget('win_wallpaper_full_screen'))
-                return
-            self.config.configset('win_wallpaper_full_screen', checked)
-        if self.config.configget('win_wallpaper'):
-            self.set_as_wallpaper(False)
-            self.set_as_wallpaper(True)
+        self.config.configset('win_wallpaper_full_screen', checked)
+        self.set_wallpaper_glob(full_screen=checked)
+
 
 
     def set_as_wallpaper(self,*args, **kwargs):
         super().set_as_wallpaper(
             *args,
-            full_screen=self.config.configget('win_wallpaper_full_screen'),
             **kwargs
         )
         self.on_top(self.config.configget('win_top'))

@@ -8,7 +8,7 @@ from threading import Thread
 import numpy as np
 from PySide6.QtWidgets import QApplication
 from xiaoe_ui import resolve_static, WinManager, uninstall_mouse_hook
-from xiaoe_ui.utils.to_china_text import to_china_text
+from xiaoe_ui import to_china_text
 
 from xiaoe_config_manager import ConfigInChildProcessPipe
 from config_objs import engine, theme_cfg, config_manager, flush_cfgs

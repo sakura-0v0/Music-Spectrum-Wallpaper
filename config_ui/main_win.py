@@ -52,7 +52,6 @@ class App(MainWin):
         self.setup_ui()
         self.resize(900, 650)
         self.close_btn.hide()
-        self.apply_all()
         self.minimize_btn.hide()
         self._bind_restart_monitor()
         threading.Thread(
@@ -87,7 +86,7 @@ class App(MainWin):
 
     def add_ui(self):
         layout = MainLayout(self, left_width=185)
-        self.left = LeftList(callback_after_select_page=layout.scroll_to_top)
+        self.left = LeftList(default_page="home")
 
         self._build_home(self.left.add_page("home", "首页", icon="🏠"))
         self._build_quick_start()
@@ -113,7 +112,6 @@ class App(MainWin):
         self._build_bottom()
 
         self.left.add_stretch_before_left()
-        self.left.switch_to("home")
 
         layout.left_layout.addLayout(self.left.left_layout)
         layout.right_layout.addWidget(self.left.stack)

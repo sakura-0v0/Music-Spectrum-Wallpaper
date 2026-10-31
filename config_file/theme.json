@@ -1,43 +1,43 @@
 {
-    "widget_alpha": 0.0,
-    "block_alpha": 0.85,
+    "widget_alpha": 0.6,
+    "block_alpha": 0.65,
     "bg_image": null,
     "check_img": null,
     "app_font": "Microsoft Yahei",
     "config_background": [
-        255,
-        246,
-        246
+        40,
+        28,
+        35
     ],
     "config_title_color": [
-        255,
-        154,
-        162
+        230,
+        130,
+        170
     ],
     "config_item_title_color": [
-        122,
-        91,
-        96
+        175,
+        140,
+        155
     ],
     "config_elem_color_1": [
-        255,
-        154,
-        162
+        200,
+        100,
+        140
     ],
     "config_elem_color_2": [
-        255,
-        182,
-        193
+        230,
+        140,
+        175
     ],
     "config_elem_color_3": [
-        255,
-        125,
-        135
+        170,
+        75,
+        115
     ],
     "top_win_default_main_color": [
-        255,
-        120,
-        180
+        225,
+        125,
+        165
     ],
     "status_edited": [
         255,
@@ -70,5 +70,214 @@
     "custom_themes": {
         "自定义": {}
     },
-    "group_title_size": 14
+    "group_title_size": 14,
+    "button_text_color": [
+        255,
+        255,
+        255
+    ],
+    "config_other_text_color": [
+        180,
+        180,
+        180
+    ],
+    "secondary": [
+        90,
+        84,
+        86
+    ],
+    "warning": [
+        213,
+        68,
+        5
+    ],
+    "success": [
+        3,
+        137,
+        57
+    ],
+    "danger": [
+        237,
+        6,
+        21
+    ],
+    "btn_hover_delta": 0.18,
+    "btn_press_delta": 0.34,
+    "color_scheme": {
+        "light": {
+            "widget_alpha": 0.0,
+            "block_alpha": 0.85,
+            "bg_image": null,
+            "check_img": null,
+            "config_background": [
+                255,
+                246,
+                246
+            ],
+            "config_title_color": [
+                255,
+                154,
+                162
+            ],
+            "config_item_title_color": [
+                122,
+                91,
+                96
+            ],
+            "button_text_color": [
+                255,
+                255,
+                255
+            ],
+            "config_other_text_color": [
+                128,
+                128,
+                128
+            ],
+            "config_elem_color_1": [
+                255,
+                154,
+                162
+            ],
+            "config_elem_color_2": [
+                255,
+                182,
+                193
+            ],
+            "config_elem_color_3": [
+                255,
+                125,
+                135
+            ],
+            "top_win_default_main_color": [
+                255,
+                120,
+                180
+            ],
+            "secondary": [
+                172,
+                161,
+                161
+            ],
+            "warning": [
+                255,
+                157,
+                0
+            ],
+            "success": [
+                0,
+                213,
+                78
+            ],
+            "danger": [
+                236,
+                0,
+                8
+            ],
+            "btn_hover_delta": 0.18,
+            "btn_press_delta": 0.34,
+            "app_font": "Microsoft Yahei",
+            "default_text_size": 12,
+            "section_title_size": 18,
+            "tip_text_size": 12,
+            "group_title_size": 14,
+            "block_border_radius": 3,
+            "block_border_width": 1,
+            "reaction_border_radius": 5,
+            "reaction_small_border_radius": 5,
+            "reaction_default_border_width": 1,
+            "reaction_2x_border_width": 2,
+            "reaction_4x_border_width": 4,
+            "edit_border_radius": 4,
+            "edit_border_width": 2
+        },
+        "dark": {
+            "widget_alpha": 0.6,
+            "block_alpha": 0.65,
+            "bg_image": null,
+            "check_img": null,
+            "config_background": [
+                40,
+                28,
+                35
+            ],
+            "config_title_color": [
+                230,
+                130,
+                170
+            ],
+            "config_item_title_color": [
+                175,
+                140,
+                155
+            ],
+            "button_text_color": [
+                255,
+                255,
+                255
+            ],
+            "config_other_text_color": [
+                180,
+                180,
+                180
+            ],
+            "config_elem_color_1": [
+                200,
+                100,
+                140
+            ],
+            "config_elem_color_2": [
+                230,
+                140,
+                175
+            ],
+            "config_elem_color_3": [
+                170,
+                75,
+                115
+            ],
+            "top_win_default_main_color": [
+                225,
+                125,
+                165
+            ],
+            "secondary": [
+                90,
+                84,
+                86
+            ],
+            "warning": [
+                213,
+                68,
+                5
+            ],
+            "success": [
+                3,
+                137,
+                57
+            ],
+            "danger": [
+                237,
+                6,
+                21
+            ],
+            "btn_hover_delta": 0.18,
+            "btn_press_delta": 0.34,
+            "app_font": "Microsoft Yahei",
+            "default_text_size": 12,
+            "section_title_size": 18,
+            "tip_text_size": 12,
+            "group_title_size": 14,
+            "block_border_radius": 3,
+            "block_border_width": 1,
+            "reaction_border_radius": 5,
+            "reaction_small_border_radius": 5,
+            "reaction_default_border_width": 1,
+            "reaction_2x_border_width": 2,
+            "reaction_4x_border_width": 4,
+            "edit_border_radius": 4,
+            "edit_border_width": 2
+        }
+    },
+    "color_scheme_auto": true
 }

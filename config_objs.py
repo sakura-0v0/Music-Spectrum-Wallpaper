@@ -14,6 +14,7 @@ DEFAULT_CONFIG = {
     'win_wallpaper_xywh_offset': (0,0,0,0),
     'win_size': (1000, 450),
     'win_xy': (200,200),
+    'show_win_geometry': None,
 
     # 插帧开关(现在基本上没用了)
     'hight_fps' : False,# (无需重启)
@@ -108,6 +109,17 @@ config_manager = ConfigBridge(
 cfgs.append(config_manager)
 config = config_manager
 migrate_gradient_data(config)
+
+if config_manager.get("show_win_geometry") is None:
+    x, y = config_manager.get("win_xy")
+    w, h = config_manager.get("win_size")
+    config_manager.set("show_win_geometry", {
+        "x": x,
+        "y": y,
+        "w": w,
+        "h": h,
+        "maximized": False
+    })
 
 
 engine = StyleEngine()
