@@ -541,8 +541,10 @@ class App(MainWin):
 
     # ---------- 外观设置（主题）----------
     def _build_appearance(self, page):
-        ThemePage(page, engine=engine, config=theme_cfg,
-                  on_style_changed=self.apply_all)
+        # 不传 on_style_changed：让框架自己刷新（所有窗口的 QSS + 背景图）。
+        # 以前传的是 self.apply_all，只刷这一个窗口的样式/背景/图标 ——
+        # 将来多开一个窗口时，那个窗口不会跟着换主题。
+        ThemePage(page, engine=engine, config=theme_cfg)
         page.addStretch(1)
 
     # ---------- 关于 ----------
