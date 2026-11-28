@@ -17,8 +17,11 @@
   :class:`IntField` / :class:`FloatField` / :class:`ChoiceField` /
   :class:`ColorField` / :class:`TextField` / :class:`PathField` 等：配置项的
   **额外属性**（范围、步进、选项、路径模式、标题、说明……）。它代替
-  ``default`` 写在声明处，只存储不校验；``cfg.键名.field`` 取得它，
-  没声明就是 ``None``
+  ``default`` 写在声明处；``cfg.键名.field`` 取得它，没声明就是 ``None``。
+  声明期只验形状，**运行期的值由它规整**（``ConfigField.coerce``）：
+  超出 ``range`` 的夹回端点、不在 ``step`` 网格上的对到最近格、不在候选里的
+  选项归默认 —— 由 manager 在写入 / 重置 / 加载三处调用，所以内存里那份值
+  永远合法
 - :data:`ConfigValue` / :data:`ConfigDict`：配置值的类型（给注解用）
 - :data:`DATA_TYPES`：由 ``ConfigValue`` 推导的运行时元组（给 ``isinstance`` 用）
 """
@@ -28,12 +31,15 @@ from .config_api import ConfigApi
 from .config_base import ConfigBase
 from .config_dot import (
     ConfigDeclareMixin,
+    ConfigFieldView,
     ConfigItemProxy,
     ConfigKeysBase,
     collect_defaults,
     default,
 )
 from .config_field import (
+    META_KEY_SEP,
+    META_KEY_SUFFIX,
     PATH_MODES,
     BoolField,
     ChoiceField,
@@ -45,11 +51,37 @@ from .config_field import (
     GradientField,
     ImageField,
     IntField,
+    EncSlot,
     ListField,
+    MetaSlot,
     NumberField,
     PathField,
     PathMode,
+    RangeEndField,
+    RangeField,
+    range_end,
     TextField,
+    check_declared_slots,
+    check_slot_declaration,
+    enc_slot,
+    meta_key,
+    meta_slot,
+    meta_slot_fields,
+)
+from .config_check import (
+    Check,
+    InRange,
+    IsCallable,
+    IsIntervalShape,
+    IsNonBlank,
+    IsNonEmptySeq,
+    IsNumber,
+    IsOneOf,
+    IsPositive,
+    IsStepShape,
+    IsType,
+    Policy,
+    TypeCheck,
 )
 from .config_memory import ConfigMemory
 from .config_multiprocess import (
@@ -60,6 +92,8 @@ from .config_types import DATA_TYPES, ConfigDict, ConfigValue
 
 __all__ = [
     "DATA_TYPES",
+    "META_KEY_SEP",
+    "META_KEY_SUFFIX",
     "PATH_MODES",
     "BoolField",
     "Config",
@@ -68,6 +102,7 @@ __all__ = [
     "ConfigDeclareMixin",
     "ConfigDict",
     "ConfigField",
+    "ConfigFieldView",
     "ConfigInChildProcessPipe",
     "ConfigInMainProcessPipe",
     "ConfigItemProxy",
@@ -83,10 +118,35 @@ __all__ = [
     "ImageField",
     "IntField",
     "ListField",
+    "EncSlot",
+    "MetaSlot",
+    "enc_slot",
     "NumberField",
     "PathField",
     "PathMode",
+    "RangeEndField",
+    "RangeField",
+    "range_end",
     "TextField",
     "collect_defaults",
+    "check_declared_slots",
+    "check_slot_declaration",
     "default",
+    "meta_key",
+    "meta_slot",
+    "meta_slot_fields",
+    # 校验器（声明期与运行期共用同一套判据）
+    "Check",
+    "InRange",
+    "TypeCheck",
+    "Policy",
+    "IsType",
+    "IsOneOf",
+    "IsNumber",
+    "IsPositive",
+    "IsNonEmptySeq",
+    "IsNonBlank",
+    "IsCallable",
+    "IsIntervalShape",
+    "IsStepShape",
 ]

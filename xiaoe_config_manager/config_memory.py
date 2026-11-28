@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 
 from xiaoe_config_manager.config_base import ConfigBase
+from xiaoe_config_manager.config_normalize import coerce_all
 from xiaoe_config_manager.config_types import ConfigDict, ConfigValue
 
 __all__ = ["ConfigMemory"]
@@ -66,6 +67,9 @@ class ConfigMemory(ConfigBase):
         self.fname = None
         # 深拷贝：类声明的默认值、调用方传进来的 default_config 都不能与该实例共享嵌套对象
         self.config = copy.deepcopy(merged)
+        # 与文件版同一条规则：构造完就规整一次。内存版没有磁盘，所以
+        # 「加载」等价于「调用方给的初始值」。不落盘，所以不用管返回值。
+        coerce_all(self)
 
     # ══════════════════════════════════════════════════════════
     # 存储原语

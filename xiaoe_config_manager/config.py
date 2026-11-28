@@ -26,6 +26,7 @@ import traceback
 from typing import Callable
 
 from xiaoe_config_manager.config_base import ConfigBase
+from xiaoe_config_manager.config_normalize import coerce_all
 from xiaoe_config_manager.config_types import ConfigDict, ConfigValue
 
 __all__ = ["Config"]
@@ -87,6 +88,15 @@ class Config(ConfigBase):
             if key not in self.config:
                 self.config[key] = value
                 changed = True
+        # 加载即规整：磁盘上躺着的越界值（手改的、上一版写进去的、range 收窄
+        # 过的）在这里一次性收干净。**必须在补齐默认值之后做** —— 动态元数据
+        # 的槽位本身也是配置键（``meta_key()`` 生成的那些），补完才有
+        # 依据判断宿主该落在哪。
+        #
+        # 代价说明放在文档里：首次升级时，如果某个动态元数据键还没落过盘
+        # （占位值当道），存着的旧值会被归成默认值一次，之后就好了。
+        if coerce_all(self):
+            changed = True
         if changed:
             self._atomic_write()
 

@@ -17,7 +17,12 @@ import json
 import pytest
 
 from xiaoe_config_manager import (
+    META_KEY_SEP,
+    META_KEY_SUFFIX,
     PATH_MODES,
+    check_declared_slots,
+    check_slot_declaration,
+    BoolField,
     ChoiceField,
     ColorField,
     Config,
@@ -28,12 +33,26 @@ from xiaoe_config_manager import (
     DateField,
     DictField,
     GradientField,
+    IntField,
     ImageField,
     ListField,
+    Check,
+    EncSlot,
+    InRange,
+    IsNumber,
+    IsType,
+    MetaSlot,
+    Policy,
     NumberField,
     PathField,
+    RangeEndField,
+    RangeField,
     TextField,
     default,
+    meta_key,
+    meta_slot,
+    meta_slot_fields,
+    range_end,
 )
 
 
@@ -169,8 +188,8 @@ def test_field_is_frozen():
 def test_replace_keeps_other_slots():
     """``replace`` 换默认值不动别的槽（``memory()`` 就是靠这条）。"""
     field = NumberField(default=1, range=(0, 10), step=1, unit="px", title="宽")
-    changed = dataclasses.replace(field, default=99)
-    assert changed.default == 99
+    changed = dataclasses.replace(field, default=5)
+    assert changed.default == 5
     assert changed.range == (0, 10)
     assert changed.step == 1
     assert changed.unit == "px"
@@ -178,18 +197,29 @@ def test_replace_keeps_other_slots():
     assert field.default == 1, "原对象不该被改动"
 
 
-def test_field_does_not_validate_values():
-    """**不校验配置值**：默认值超出 range 也不报错。
+def test_field_validates_default_against_range():
+    """**默认值必须在 range 里**（4.2.0 起）。
 
-    这条和下面那组「类型定义」是两回事：
+    ``default`` 和 ``range`` 自相矛盾时当场抛 —— 值的合法化已经下沉到 manager
+    （``coerce`` 在 set / reset / 加载三处都跑），一个永远会被夹掉的默认值
+    不是"值合不合适"，而是**声明写错了**：读它的人会以为那就是会生效的值。
 
-    * ``default=500`` 落在 ``range=(0, 100)`` 之外 —— 这是「值合不合适」，
-      属于消费侧的事，Field 不管；
-    * ``range=500``（不是二元组）—— 这是「这个字段的类型不对」，
-      Field 当场抛。
+    这条和下面那组「类型定义」仍然是两回事：
+
+    * ``default=500`` 落在 ``range=(0, 100)`` 之外 —— 声明自相矛盾，抛；
+    * ``range=500``（不是二元组）—— 这个字段的类型不对，抛。
     """
-    field = NumberField(default=500, range=(0, 100), step=1)   # 500 > 100，但合法
-    assert field.default == 500
+    with pytest.raises(ValueError, match="range"):
+        NumberField(default=500, range=(0, 100), step=1)
+    # 边界值本身合法
+    assert NumberField(default=100, range=(0, 100), step=1).default == 100
+
+
+def test_field_validates_default_on_step_grid():
+    """**默认值必须对得到 step 网格上**，否则滑块和数字框会各显示各的。"""
+    with pytest.raises(ValueError, match="网格"):
+        NumberField(default=7, range=(5, 20), step=3)
+    assert NumberField(default=8, range=(5, 20), step=3).default == 8
 
 
 # ══════════════════════════════════════════════════════════════
@@ -795,3 +825,559 @@ def test_nested_containers_stay_out_of_defaults():
 
     assert K.DEFAULTS == {"deep": []}
     assert not any(isinstance(v, ConfigField) for v in K.DEFAULTS.values())
+
+# ══════════════════════════════════════════════════════════════
+# 生成键的命名：统一后缀
+# ══════════════════════════════════════════════════════════════
+
+def test_meta_key_carries_the_uniform_suffix():
+    """生成键形如 ``<键名>_<槽名>_<统一后缀>``，后缀恒定在结尾。"""
+    assert meta_key("volume", "range") == "volume_range_" + META_KEY_SUFFIX
+    assert meta_key("volume", "unit") == "volume_unit_" + META_KEY_SUFFIX
+    assert META_KEY_SEP == "_"
+
+
+def test_meta_key_suffix_is_stable_literal():
+    """后缀是写死的字面量：小写、无空白，改它等于改所有生成键的名字。
+
+    它内部**允许**带分隔符（``dynamic_meta``）—— 「是不是生成键」的判据是
+    「名字以它结尾」，不是「数下划线有几段」。
+    """
+    assert META_KEY_SUFFIX == "dynamic_meta"
+    assert META_KEY_SUFFIX.isascii() and META_KEY_SUFFIX.islower()
+    assert not any(ch.isspace() for ch in META_KEY_SUFFIX)
+
+
+def test_meta_key_suffix_is_recognisable_from_the_end():
+    """不看 ``FIELDS`` 也能从名字末尾认出生成键。"""
+    name = meta_key("volume", "range")
+    assert name.endswith(META_KEY_SUFFIX)
+    assert name[: -len(META_KEY_SUFFIX)].endswith(META_KEY_SEP)
+    # 宿主键 + 槽名那一段还在，能反查（后缀只是贴在最后）
+    assert name[: -len(META_KEY_SEP + META_KEY_SUFFIX)] == "volume_range"
+
+
+def test_generated_keys_all_end_with_suffix():
+    """**所有**生成出来的键都以同一后缀结尾，一个都不例外。"""
+    class K(ConfigKeysBase):
+        gain = NumberField(
+            default=50,
+            range=RangeField(default=(0, 100)),
+            step=1,
+            unit=TextField(default="%"),
+            title=TextField(default="增益"),
+        )
+        device = ChoiceField(
+            default="跟随系统",
+            options=ListField(default=["跟随系统"], item=TextField()),
+        )
+
+    tail = META_KEY_SEP + META_KEY_SUFFIX
+    generated = set(K.DEFAULTS) - {"gain", "device"}
+    assert generated == {
+        meta_key("gain", "range"), meta_key("gain", "unit"),
+        meta_key("gain", "title"), meta_key("device", "options"),
+    }
+    assert all(name.endswith(tail) for name in generated)
+
+
+def test_suffix_keeps_generated_names_out_of_the_way():
+    """作者手写的 ``xxx_range`` / ``xxx_options`` 不会和生成键撞上。"""
+    class K(ConfigKeysBase):
+        gain = NumberField(
+            default=50, range=RangeField(default=(0, 100)), step=1)
+        # 这两个名字在**没有后缀**时恰好会被 gain.range / gain.options 抢走
+        gain_range = 10
+        gain_options = ["a"]
+
+    assert set(K.DEFAULTS) == {
+        "gain", "gain_range", "gain_options",
+        meta_key("gain", "range"),
+    }
+
+
+def test_suffix_collision_still_raises():
+    """真撞上了（手写全名）照样当场 TypeError，不静默抢。"""
+    with pytest.raises(TypeError, match=META_KEY_SUFFIX):
+        class Bad(ConfigKeysBase):
+            gain = NumberField(
+                default=50, range=RangeField(default=(0, 100)), step=1)
+            # 故意撞名：会自动生成 gain_range_dynamic_meta
+            gain_range_dynamic_meta = 99
+
+
+def test_nested_field_does_not_generate_keys():
+    """嵌套在 ``ListField(item=...)`` 里的 Field 不是元数据槽 —— 不生成键。"""
+    class K(ConfigKeysBase):
+        items = ListField(default=[], item=TextField(title="标题"))
+
+    assert set(K.DEFAULTS) == {"items"}, "嵌套 item 不该生成 title 键"
+
+
+# ══════════════════════════════════════════════════════════════
+# 写自定义 Field：meta_slot / MetaSlot / 漏标检查
+# ══════════════════════════════════════════════════════════════
+
+def test_meta_slot_is_declared_by_annotation():
+    """``MetaSlot[...]`` 这个注解**本身**就是标记 —— 不需要 ``meta_slot()``。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class ToneField(ConfigField[str]):
+        tone: MetaSlot[str] = "温暖"          # ← 普通赋值，照样是元数据槽
+
+    assert meta_slot_fields(ToneField(default="a")) == {}
+    instances = ToneField(default="a", tone=TextField(default="温暖"))
+    assert list(meta_slot_fields(instances)) == ["tone"]
+
+
+def test_meta_slot_required():
+    """``required=True`` 造出来的是必填槽（没有默认值）。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class MustField(ConfigField[str]):
+        need: MetaSlot[str] = meta_slot(required=True)
+
+    with pytest.raises(TypeError):
+        MustField(default="a")          # 缺必填槽
+
+
+def test_unmarked_field_slot_raises_at_class_creation():
+    """新增的字段既没 ``MetaSlot`` 也没 ``EncSlot`` → **定义这个类时**当场 TypeError。
+
+    不用等它被写进某个声明类才发现 —— 越早越好，那时作者还看着这段代码。
+    """
+    with pytest.raises(TypeError, match="tone"):
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class BadField(ConfigField[str]):
+            tone: str = "温暖"              # ← 忘了表态
+
+
+def test_encoding_slot_is_allowed():
+    """编码方式槽（``rgba`` 这种）不需要 meta_slot，也不会被拦。"""
+    class K(ConfigKeysBase):
+        c = ColorField(default=[1, 2, 3], rgba=False)
+        p = PathField(default="", mode="dir")
+        t = TextField(default="", value_type=str)
+
+    assert set(K.DEFAULTS) == {"c", "p", "t"}
+
+
+def test_check_slot_declaration_is_callable_on_any_class():
+    """检查函数本身可以单独调（给「事后核一遍」的场合用）。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class GoodField(ConfigField[str]):
+        tone: MetaSlot[str] = "温暖"
+        voiced: EncSlot[bool] = False
+
+    check_slot_declaration(GoodField)        # 不抛就是过了
+
+
+def test_custom_field_dynamic_slot_roundtrip():
+    """自定义 Field 的动态槽位：整条链路（生成键 → 代理 → 读写）都通。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class ToneField(ConfigField[str]):
+        tone: MetaSlot[str] = meta_slot("温暖")
+
+    class K(ConfigKeysBase):
+        x = ToneField(default="a", tone=TextField(default="温暖"))
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    assert meta_key("x", "tone") in K.DEFAULTS
+    assert cfg.x.field.dyn_meta.tone.get() == "温暖"
+    cfg.x.field.dyn_meta.tone.set("清冷")
+    assert cfg.x.field.dyn_meta.tone.get() == "清冷"
+
+
+def test_dyn_meta_rejects_static_slot():
+    """``dyn_meta`` 上访问静态槽位 → AttributeError，文案说清怎么改。"""
+    class K(ConfigKeysBase):
+        v = IntField(default=5, range=RangeField(default=(0, 100)), step=1)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    assert cfg.v.dyn_meta.range.get() == [0, 100]
+    with pytest.raises(AttributeError, match="不是动态元数据"):
+        cfg.v.dyn_meta.step
+
+
+def test_dyn_meta_rejects_unknown_slot():
+    """压根没有的槽位 → 另一种文案（列出现有的动态槽位）。"""
+    class K(ConfigKeysBase):
+        v = IntField(default=5, range=RangeField(default=(0, 100)), step=1)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    with pytest.raises(AttributeError, match="没有槽位"):
+        cfg.v.dyn_meta.nope
+
+
+def test_dyn_meta_rejects_non_dynamic_key():
+    """整个键没有动态元数据 → ``cfg.<键>.dyn_meta`` 直接 AttributeError。"""
+    class K(ConfigKeysBase):
+        v = IntField(default=5, range=(0, 10), step=1)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    with pytest.raises(AttributeError, match="没有动态元数据"):
+        cfg.v.dyn_meta
+
+
+def test_dyn_meta_rejects_key_without_field():
+    """用 ``default()`` 声明的键（没有 Field）→ AttributeError。"""
+    class K(ConfigKeysBase):
+        v = default(5)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    with pytest.raises(AttributeError, match="没有声明 Field"):
+        cfg.v.dyn_meta
+
+
+def test_dyn_meta_dir_lists_dynamic_slots():
+    """``dir()`` 只列真的能取到的动态槽位 —— 补全和发现都靠它。"""
+    class K(ConfigKeysBase):
+        v = IntField(default=5, range=RangeField(default=(0, 100)),
+                     step=1, unit=TextField(default="%"))
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    assert dir(cfg.v.dyn_meta) == ["range", "unit"]
+    assert "step" not in dir(cfg.v.dyn_meta), "静态槽位不该出现在补全里"
+
+
+# ══════════════════════════════════════════════════════════════
+# 元数据的元数据（嵌套生成键）
+# ══════════════════════════════════════════════════════════════
+#
+# 一个槽位指向的 Field 自己也可以有动态槽位。生成键**继续当键名用**，
+# 再套一层同样的命名规则 —— 「动态元数据 = 字段」在任意深度都成立。
+
+def test_nested_meta_generates_keys_recursively():
+    """``range`` 上的 ``title`` 也生成键，名字是「生成键 + 槽位」。"""
+    class K(ConfigKeysBase):
+        gain = IntField(
+            default=50,
+            range=RangeField(default=(0, 100),
+                             title=TextField(default="量程"),
+                             desc=TextField(default="上下限")),
+            step=1,
+        )
+
+    outer = meta_key("gain", "range")
+    assert set(K.DEFAULTS) == {
+        "gain", outer,
+        meta_key(outer, "title"), meta_key(outer, "desc"),
+    }
+    assert K.DEFAULTS[meta_key(outer, "title")] == "量程"
+
+
+def test_nested_meta_key_is_a_real_key():
+    """生成键也登记进 ``FIELDS`` —— ``.field`` / ``.dyn_meta`` 认得它。"""
+    class K(ConfigKeysBase):
+        gain = IntField(
+            default=50,
+            range=RangeField(default=(0, 100), title=TextField(default="量程")),
+            step=1,
+        )
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    outer = meta_key("gain", "range")
+    assert isinstance(K.FIELDS[outer], RangeField)
+    assert cfg.gain.dyn_meta.range.dyn_meta.title.get() == "量程"
+    # 反过来也能从生成键取到 —— 同一个键，两种入口
+    assert cfg.item(outer).dyn_meta.title.get() == "量程"
+
+
+def test_nested_meta_set_propagates_to_host():
+    """改最内层的元数据，只影响它自己那一层，不动最上面的值。"""
+    class K(ConfigKeysBase):
+        gain = IntField(
+            default=50,
+            range=RangeField(default=(0, 100), title=TextField(default="量程")),
+            step=1,
+        )
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    cfg.gain.dyn_meta.range.dyn_meta.title.set("生产量程")
+    assert cfg.gain.dyn_meta.range.dyn_meta.title.get() == "生产量程"
+    assert cfg.gain.get() == 50, "标题不是数据，不该带动宿主"
+
+    # 改区间本体才带动宿主：150 先被 (0, 100) 夹成 100，区间放宽后不会弹回
+    cfg.gain.set(150)
+    assert cfg.gain.get() == 100, "写入时就被夹了"
+    cfg.gain.dyn_meta.range.set([0, 120])
+    assert cfg.gain.get() == 100, "钳制即写盘，意图在收紧那一刻就没了"
+
+    # 真正的连带：区间**收紧**时宿主跟着重新夹
+    cfg.gain.set(110)
+    cfg.gain.dyn_meta.range.set([0, 100])
+    assert cfg.gain.get() == 100
+
+
+def test_nested_meta_collision_still_raises():
+    """嵌套那层撞上作者手写的键，照样当场 TypeError。"""
+    with pytest.raises(TypeError, match=META_KEY_SUFFIX):
+        class Bad(ConfigKeysBase):
+            gain = IntField(
+                default=50,
+                range=RangeField(default=(0, 100),
+                                 title=TextField(default="量程")),
+                step=1,
+            )
+            gain_range_dynamic_meta_title_dynamic_meta = "手写的"
+
+
+# ══════════════════════════════════════════════════════════════
+# RangeField.bounds：区间自己允许落在哪
+# ══════════════════════════════════════════════════════════════
+
+def test_range_bounds_accepts_default_inside():
+    """默认区间落在 bounds 里 → 正常建。"""
+    f = RangeField(default=(0, 100), bounds=(0, 300))
+    assert f.default == [0, 100]
+    assert f.bounds == [0, 300]
+
+
+def test_range_bounds_rejects_default_outside():
+    """默认区间超出 bounds → 声明期 ValueError（写死的值没有「运行时再修」）。"""
+    with pytest.raises(ValueError, match="bounds"):
+        RangeField(default=(0, 400), bounds=(0, 300))
+
+
+def test_range_bounds_checked_at_runtime():
+    """运行时写进来的区间也验 bounds，越界当场拒收。"""
+    class K(ConfigKeysBase):
+        v = IntField(
+            default=50,
+            range=RangeField(default=(0, 100), bounds=(0, 300)), step=1)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    cfg.v.dyn_meta.range.set([50, 280])            # 在里面
+    assert cfg.v.dyn_meta.range.get() == [50, 280]
+    with pytest.raises(ValueError, match="bounds"):
+        cfg.v.dyn_meta.range.set([0, 400])
+
+
+def test_range_bounds_absent_means_unbounded():
+    """不给 bounds 就是「不设限」—— 老写法一个字不用改。"""
+    class K(ConfigKeysBase):
+        v = IntField(default=50, range=RangeField(default=(0, 100)), step=1)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    cfg.v.dyn_meta.range.set([0, 5000])
+    assert cfg.v.dyn_meta.range.get() == [0, 5000]
+
+
+def test_range_bounds_can_be_dynamic():
+    """``bounds`` 自己写成 Field 也行 —— 那就是「元数据的元数据的元数据」。"""
+    class K(ConfigKeysBase):
+        v = IntField(
+            default=50,
+            range=RangeField(default=(0, 100),
+                             bounds=RangeField(default=(0, 300))),
+            step=1,
+        )
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    nested = meta_key(meta_key("v", "range"), "bounds")
+    assert K.DEFAULTS[nested] == [0, 300]
+    cfg.item(nested).set([0, 500])
+    cfg.v.dyn_meta.range.set([0, 400])             # 放宽之后就能写了
+    assert cfg.v.dyn_meta.range.get() == [0, 400]
+
+
+# ══════════════════════════════════════════════════════════════
+# RangeField.low / high / follow：两端各自的描述
+# ══════════════════════════════════════════════════════════════
+
+def test_range_ends_accept_partial_dict():
+    """一端只写和另一端不一样的那几项 —— 缺的键按默认补齐。"""
+    f = RangeField(default=(0, 100), low={"label": "下限"}, high={"unit": "%"})
+    low = range_end(f.low)
+    high = range_end(f.high)
+    assert low == {"label": "下限", "desc": "", "step": None, "unit": ""}
+    assert high == {"label": "", "desc": "", "step": None, "unit": "%"}
+
+
+def test_range_ends_default_to_none():
+    """不写两端就是 ``None``（全用界面的默认叫法），老写法一个字不用改。"""
+    f = RangeField(default=(0, 100))
+    assert f.low is None
+    assert f.high is None
+    assert f.follow is False
+
+
+def test_range_ends_reject_unknown_key():
+    """端点描述只认四个键 —— 拼错的键当场拒收，不是静默忽略。"""
+    with pytest.raises(ValueError, match="不认识"):
+        RangeField(default=(0, 100), low={"labl": "下限"})
+
+
+def test_range_ends_reject_bad_types():
+    """``label`` / ``desc`` / ``unit`` 必须是 str，``step`` 必须是正数。"""
+    with pytest.raises(ValueError, match="str"):
+        RangeField(default=(0, 100), low={"label": 1})
+    with pytest.raises(ValueError, match="step"):
+        RangeField(default=(0, 100), high={"step": 0})
+
+
+def test_range_ends_can_be_dynamic():
+    """``low`` / ``high`` 写成 ``RangeEndField`` 就是运行时可改的端点描述。"""
+    from xiaoe_config_manager import RangeEndField
+
+    class K(ConfigKeysBase):
+        v = IntField(
+            default=50,
+            range=RangeField(
+                default=(0, 100),
+                low=RangeEndField(default={"label": "下限"}),
+                follow=BoolField(default=False),
+            ),
+            step=1,
+        )
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    low_key = meta_key(meta_key("v", "range"), "low")
+    assert cfg.item(low_key).get() == {
+        "label": "下限", "desc": "", "step": None, "unit": ""}
+    cfg.item(low_key).set({"label": "地面", "unit": "m"})
+    assert cfg.item(low_key).get()["label"] == "地面"
+    follow_key = meta_key(meta_key("v", "range"), "follow")
+    cfg.item(follow_key).set(True)
+    assert cfg.item(follow_key).get() is True
+
+
+def test_range_ends_runtime_set_fills_keys():
+    """运行时 set 一个半成品也会被补齐（``Policy.REPAIR``）。"""
+    from xiaoe_config_manager import RangeEndField
+
+    f = RangeEndField()
+    assert f.coerce({"label": "下限"}) == {
+        "label": "下限", "desc": "", "step": None, "unit": ""}
+
+
+# ══════════════════════════════════════════════════════════════
+# 校验器：Check / TypeCheck / Policy
+# ══════════════════════════════════════════════════════════════
+#
+# 这一组守的是「声明期和运行期验的是同一件事」：
+# 判据（Check）两边共用，策略（Policy）按位置不同。
+
+def test_check_passes_and_violation():
+    """一条判据两件事：说合不合法、说不合法时怎么讲。"""
+    chk = IsType(int)
+    assert chk.passes(5)
+    assert not chk.passes("5")
+    assert "必须" not in chk.violation("v", "x"), "TypeCheck 用「的类型是」那一套"
+    assert "的类型是 int" in chk.violation("v", "x")
+    assert "'x'" in chk.violation("v", "x"), "要把实际值带上"
+
+
+def test_check_repair_is_verified():
+    """``fix`` 修出来的值必须自己过得了 ``run`` —— 否则断言炸。"""
+    good = InRange(0, 10)
+    assert good.repair(99) == 10
+    assert good.repair(-5) == 0
+
+    bad = Check("假的", lambda v: False, fix=lambda v: v)
+    with pytest.raises(AssertionError, match="修不出合法值"):
+        bad.repair("x")
+
+
+def test_check_without_fix_cannot_repair():
+    """``fix=None`` = 修不了，如实说 —— 别让调用方猜。"""
+    with pytest.raises(ValueError, match="改不了"):
+        Check("永远不合法", lambda v: False).repair(1)
+
+
+def test_check_error_kind():
+    """``error`` 决定抛哪一类 —— 数值键塞字符串历史上是 ``TypeError``。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class F(ConfigField[int | None]):
+        policy = Policy.RAISE
+
+        def rules(self, meta=None):
+            return (IsNumber(error=TypeError),)
+
+    with pytest.raises(TypeError, match="数值"):
+        F().coerce("abc")
+
+
+def test_metaslot_declaration_is_enough():
+    """注解 ``MetaSlot[T]`` 就够表态 —— 不必调 ``meta_slot()``。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class ToneField(ConfigField[str]):
+        tone: MetaSlot[str] = "温暖"
+
+    assert meta_slot_fields(ToneField(default="a", tone=TextField(default="x")))
+
+
+def test_encslot_rejects_dynamic_value():
+    """``EncSlot[T]`` 的位置写个 Field → 当场 ValueError（它是数据的存法）。"""
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class ToneField(ConfigField[str]):
+        voiced: EncSlot[bool] = False
+
+    with pytest.raises(ValueError, match="voiced"):
+        ToneField(default="a", voiced=TextField(default=True))
+
+
+def test_post_init_must_call_super():
+    """重写 ``__post_init__`` 却不调 ``super()`` → 定义类时当场 TypeError。"""
+    with pytest.raises(TypeError, match="super\\(\\).__post_init__"):
+
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class Bad(ConfigField[str]):
+            tone: MetaSlot[str] = ""
+
+            def __post_init__(self):
+                pass
+
+
+def test_post_init_with_super_is_fine():
+    """调了 ``super()`` 的子类照常能用（这是交叉约束的标准写法）。"""
+    order = []
+
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class Good(ConfigField[str]):
+        tone: MetaSlot[str] = ""
+
+        def __post_init__(self):
+            super().__post_init__()
+            order.append("cross")
+
+    Good(default="a")
+    assert order == ["cross"]
+
+
+
+

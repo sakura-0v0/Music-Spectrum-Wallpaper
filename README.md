@@ -98,6 +98,8 @@ cfg.flush()             # 立刻落盘，不等定时器
 | `DictField` | `dict \| None` | `fields`（键固定，逐个声明类型） |
 | `ListField` | `list[T] \| None` | `default`，可选 `item` |
 | `GradientField` | `list[dict] \| None` | 色标列表，每项 `{"pos": float, "color": [r,g,b,a]}` |
+| `RangeField` | `tuple \| list \| None` | 区间声明：`bounds`、`low` / `high`、`follow`（只给 `NumberField.range` 用） |
+| `RangeEndField` | `dict \| None` | 区间某一端的描述：`label` / `desc` / `step` / `unit` |
 
 所有字段都支持 `title` / `desc` 两个描述性 slot。
 
@@ -264,6 +266,184 @@ from xiaoe_config_manager import collect_defaults
 
 defaults = collect_defaults(AppKeys)     # {"height": 500, ...}
 ```
+
+### 元数据槽写成 Field：它就变成配置项
+
+标了「元数据槽」的位置（`range` / `step` / `unit` / `options` / `title` / `desc` …）
+写成 Field 之后，那个元数据本身就成了一条普通配置项 —— 能落盘、能广播、
+能 `on()`、子进程也读得到：
+
+```python
+class AudioKeys(ConfigKeysBase):
+    gain = IntField(
+        default=50,
+        range=RangeField(default=(0, 100)),        # ← 动态：量程是运行时给的
+        step=1,
+        unit=TextField(default="%"),               # ← 动态
+        title=TextField(default="增益"),            # ← 动态
+    )
+```
+
+**读写它只有一条推荐写法**：`cfg.<键>.dyn_meta.<槽位>`。
+
+```python
+cfg.gain.dyn_meta.range.get()      # -> [0, 100]
+cfg.gain.dyn_meta.range.set([0, 200])
+cfg.gain.dyn_meta.unit.set("dB")
+cfg.gain.dyn_meta.title.reset()
+cfg.gain.dyn_meta.range.on(lambda v: ...)
+```
+
+`.dyn_meta` 只装**写成 Field 的那些槽位**，拿到的永远是 `ConfigItemProxy`
+（`get` / `set` / `reset` / `on` / `off`），不需要先判断「这个槽是静态还是动态」。
+静态槽位不在里面 —— 它们是固定参数，访问会抛 `AttributeError` 并说明怎么改。
+
+| 入口 | 静态槽位 | 动态槽位 | 没有动态元数据时 |
+|---|---|---|---|
+| `cfg.<键>.field.<槽>` | 裸值 | 代理 | `.field` 返回 Field 本体 |
+| `cfg.<键>.dyn_meta.<槽>` | **不给**（抛） | 代理 | 抛 `AttributeError` |
+
+> **内部会生成一条扁平键。** 每个动态槽位在 `DEFAULTS` 和落盘 JSON 里都会多出一条
+> 键，名字是 `<键名>_<槽名>_dynamic_meta`（`meta_key()` 是唯一实现）。它确实是一
+> 条普通配置键 —— 你硬要 `cfg.gain_range_dynamic_meta.set(...)` 也能跑通，行为
+> 完全一致。但那是**内部命名**：别依赖它、别手写进代码。理由有三条：
+>
+> * 它是实现细节，命名规则以后可能改，`.dyn_meta.range` 不会；
+> * 手写容易和作者自己的键撞（撞上了当场 `TypeError`）；
+> * 看不出「改它会让宿主键跟着重算」，而 `.dyn_meta.range` 一眼就知道是在动量程。
+>
+> 所以：**推荐一律 `cfg.<键>.dyn_meta.<槽位>`**，把 `_dynamic_meta` 当成"内部是
+> 怎么存的"去看待就够了。
+
+槽位给裸值（`range=(0, 100)`）时它就是个普通参数 —— 不多一条键，行为也不变。
+
+**元数据的元数据**：一个槽位指向的 Field 自己也可以有动态槽位，生成键继续当
+键名用，再套一层同样的规则。任意深度都成立，取法不变：
+
+```python
+class AudioKeys(ConfigKeysBase):
+    gain = IntField(
+        default=50,
+        range=RangeField(
+            default=(0, 100),
+            bounds=RangeField(default=(0, 300)),   # ← 区间的可动范围，也是配置项
+            title=TextField(default="增益量程"),    # ← 区间的标题，也是配置项
+        ),
+        step=1,
+    )
+
+cfg.gain.dyn_meta.range.get()                    # -> [0, 100]
+cfg.gain.dyn_meta.range.dyn_meta.title.get()     # -> "增益量程"
+cfg.gain.dyn_meta.range.dyn_meta.bounds.set([0, 400])
+```
+
+内部分级生成键（`gain_range_dynamic_meta_title_dynamic_meta`），但和顶层一样：
+**别记名字，从 `.dyn_meta` 指过去**。改最内层只影响它自己，改 `range` 本体才
+连带重算宿主键。
+
+**区间两端各自有话说**：`RangeField` 的 `low` / `high` 收
+`{"label", "desc", "step", "unit"}`，**只写想改的那几项**（其余按默认补齐）；
+`follow=False`（默认）表示两个柄撞在一起时阻止，`True` 才是推着走：
+
+```python
+range=RangeField(
+    default=(0, 100),
+    bounds=(0, 300),
+    low={"label": "下限", "unit": "%"},
+    high={"label": "上限"},
+    follow=False,
+)
+```
+
+写成 `RangeEndField(default={...})` / `BoolField(default=...)` 它们就是运行时可改
+的端点描述 / 随动开关。拼错的键**当场拒收**（少写是省略，写错是笔误）。
+
+### 写自定义 Field：`MetaSlot` + `meta_slot`
+
+自己的 `ConfigField` 子类想要「某个属性可运行时改」，就把它做成元数据槽：
+
+```python
+from dataclasses import dataclass
+
+from xiaoe_config_manager import ConfigField, IsNonBlank, MetaSlot, meta_slot
+
+@dataclass(frozen=True, kw_only=True)
+class ToneField(ConfigField[str]):
+    #: 音色；写成 TextField(default=...) 就变成运行时可改的配置项
+    tone: MetaSlot[str] = "温暖"
+    #: 带约束的槽才需要 meta_slot
+    note: MetaSlot[str] = meta_slot("", check=IsNonBlank())
+```
+
+`MetaSlot[...]` 这个注解**本身就是表态** —— 只写类型时直接赋值，不用调工厂。
+
+| 名字 | 用途 |
+|---|---|
+| `MetaSlot[T]` | 元数据槽：收裸值 `T`，或者一个 `ConfigField`（动态） |
+| `EncSlot[T]` | 编码槽：只收裸值 `T`，永远不能写成 Field |
+| `meta_slot(default, *, required=False, check=None)` | 必填 / 带校验器的元数据槽 |
+| `enc_slot(default, *, required=False, check=None)` | 同上，给编码槽用 |
+| `meta_slot_fields(field)` | 这个 Field 上哪些槽位写成了 Field（= 哪些是动态的） |
+| `check_declared_slots(field)` | 声明期验每个槽位的静态值（`__post_init__` 已自动调） |
+| `check_slot_declaration(cls)` | 声明期查漏标（`ConfigField` 子类创建时自动调） |
+
+**每个新增字段都必须表态**是哪一类，否则**定义这个类时**直接 `TypeError`：
+
+| 类别 | 怎么写 | 含义 |
+|---|---|---|
+| 元数据槽 | `MetaSlot[T]` | 环境给的约束，运行时可换 |
+| 编码方式 | `EncSlot[T]` | 数据的存法，永远不能写成 Field |
+
+漏标不会报运行错误，只会让那个属性**永远**改不了 —— 所以框架在声明期就拦下。
+`default` 豁免：它是这个值本身，不是「这个值长什么样」。
+
+### 校验器：声明期和运行期共用同一套判据
+
+一个值合不合法（`Check`）算一遍，不合法怎么办（`Policy`）按位置分：
+
+| 位置 | 策略 | 为什么 |
+|---|---|---|
+| 槽位 / `default`（写死在代码里） | `RAISE` | 写错了就是写错了，只能拒收 |
+| 运行期的值（来自用户 / 文件 / 子进程） | `REPAIR` / `DEFAULT` | 不能拒收，只能夹紧 / 归默认 |
+
+```python
+from xiaoe_config_manager import Check, ConfigField, Policy
+
+class WavPath(Check):
+    """路径必须以 .wav 结尾；少写后缀就补上。"""
+
+    def __init__(self):
+        super().__init__(
+            label="以 .wav 结尾的路径",
+            run=lambda v: isinstance(v, str) and v.lower().endswith(".wav"),
+            hint="只支持 wav 格式。",
+            fix=lambda v: v if v.lower().endswith(".wav") else v + ".wav",
+        )
+```
+
+同一个 `WavPath()` 实例两处都能用：
+
+```python
+# ① 静态槽：策略是 RAISE，不合法当场拒收
+out_path: MetaSlot[str] = meta_slot("", check=WavPath())
+
+# ② 运行期的值：策略是 REPAIR，少了后缀就补上
+@dataclass(frozen=True, kw_only=True)
+class SampleField(ConfigField[str]):
+    policy = Policy.REPAIR
+    def rules(self, meta=None):
+        return (WavPath(),)
+```
+
+| 名字 | 用途 |
+|---|---|
+| `Check(label, run, hint="", fix=None)` | 一条判据。`run` 必须**全函数**（不抛），`fix` 为 `None` = 修不了 |
+| `Policy` | `RAISE` / `REPAIR` / `DEFAULT`，每个 Field 一个 |
+| `ConfigField.rules(meta)` | 运行期的判据表，**类型判据永远排第一** |
+| 内置：`IsType` / `IsOneOf` / `IsNumber` / `IsPositive` / `InRange` / `IsNonEmptySeq` / `IsNonBlank` / `IsCallable` / `IsIntervalShape` / `IsStepShape` | 够用就不必自己写 |
+
+`fix` 修出来的值必须自己过得了 `run`，否则 `repair()` 直接断言失败 ——
+「内存里那份值永远合法」这条不能靠人肉 review 守。
 
 ## 值的类型：`ConfigValue` 与 `DATA_TYPES`
 
@@ -576,7 +756,7 @@ Config(
 |---|---|
 | `ConfigKeysBase` | 纯声明基类，`DEFAULTS` 是普通 dict，`FIELDS` 是字段对象表，任何后端都能消费 |
 | `ConfigDeclareMixin` | 把声明键做成实例上的 property，`ConfigBase` 已继承 |
-| `ConfigItemProxy[T]` | 字段句柄，有 `.get()` / `.set(v)` / `.reset()` / `.on(cb)` / `.off(cb)`，以及 `.key` / `.field` |
+| `ConfigItemProxy[T]` | 字段句柄，有 `.get()` / `.set(v)` / `.reset()` / `.on(cb)` / `.off(cb)`，以及 `.key` / `.field` / `.dyn_meta`。`.field` 是「这份声明长什么样」，`.dyn_meta.<槽位>` 是「那个槽位的配置项」（见上） |
 | `collect_defaults(cls)` | 扫出一个类认哪些键、默认值各是多少 |
 | `default(value)` / `default(None, type_)` | 旧写法，只声明默认值和类型提示 |
 
@@ -603,6 +783,8 @@ Config(
 | `DictField` | `dict \| None` | `fields`（键固定） |
 | `ListField` | `list[T] \| None` | `item` |
 | `GradientField` | `list[dict] \| None` | `item`（自动填成色标形状） |
+| `RangeField` | `tuple \| list \| None` | `bounds`、`low` / `high`、`follow`；给 `NumberField.range` 那个槽位用 |
+| `RangeEndField` | `dict \| None` | 区间某一端的描述（`label` / `desc` / `step` / `unit`） |
 
 公共参数：`default`、`title`、`desc`。
 
@@ -671,3 +853,4 @@ ConfigInChildProcessPipe(config_set_queue, config_get_queue)
 ## 许可证
 
 MIT
+

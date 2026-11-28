@@ -25,11 +25,13 @@ import copy
 import sys
 import threading
 import traceback
-from dataclasses import replace
 from typing import Callable, Literal, overload
 
 from xiaoe_config_manager.config_api import ConfigApi
 from xiaoe_config_manager.config_dot import ConfigDeclareMixin, ConfigKeysBase
+from xiaoe_config_manager.config_normalize import (
+    coerce_all, coerce_key, owner_of, touch_owner,
+)
 from xiaoe_config_manager.config_pipe_protocol import GETALL, ORIGIN, RESET, SET
 from xiaoe_config_manager.config_types import ConfigDict, ConfigValue
 
@@ -188,6 +190,15 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
 
         存进去的是 ``value`` 的**深拷贝**：调用方之后改自己那个对象，配置不受影响。
 
+        **值会先被规整**（声明了 Field 的键）：超出 ``range`` 的夹回端点、
+        不在 ``step`` 网格上的对到最近格、不在候选里的选项归默认。规整**只做
+        一次、在这一层做**，所以内存里、JSON 里、广播给子进程的、派发给订阅者
+        的**永远是同一个合法值** —— UI 不需要再夹一遍，滑块位置和右边数字
+        也就不会各算各的。
+
+        「用了 Field 才规整」是字面意思：没声明 Field 的键（老 ``dict`` 写法）
+        走 :meth:`ConfigField.coerce` 的恒等实现，一个字节都不变。
+
         Args:
             key: 配置键名。``'all'`` 是保留键名（只给 ``get('all')`` / ``reset('all')``
                 用），写它没有任何意义，所以这里直接报错。
@@ -195,18 +206,37 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
 
         Raises:
             TypeError: ``key == 'all'`` —— 它是"整份配置"的特殊键名，不指向任何一个
-                配置项。要一次改多个键就逐个 ``set``。
+                配置项。要一次改多个键就逐个 ``set``。或者值的**类型**根本不是
+                这个 Field 收的那种（往数值键里塞字符串）。抛了就**不写**，
+                内存保持在调用前的合法状态。
         """
         if key == "all":
             raise TypeError(
                 "'all' 是保留键名：get('all') 读整份配置、reset('all') 重置整份，"
                 "它不对应任何单个配置项，不能用来写。要改多个键请逐个 set(key, value)。"
             )
+        host = None
+        host_before = None
         with self.config_lock:
+            # 规整在锁内做：要读「当前动态元数据」来判断，而元数据本身也是
+            # 配置键，会被别的线程改。
+            value = coerce_key(self, key, value)
             self._write(key, value)
+            # 元数据键写完之后，它的宿主键按**新**元数据重算一次。顺序不能反 ——
+            # 重算必须发生在元数据已经进配置之后。
+            host = owner_of(self, key)
+            if host is not None and host in self.config:
+                host_before = self.config[host]
+                touch_owner(self, key)
             self._save()
             self.broadcast(key, value)
+            if host is not None and host in self.config:
+                self.broadcast(host, self._read(host), reset=True)
         self._dispatch(key, value)
+        if host is not None and host in self.config and \
+                self.config[host] != host_before:
+            # 宿主被元数据变化连带改了 —— 这是一次真实的变更，要通知
+            self._dispatch(host, self._read(host))
 
     def reset(self, key: str) -> None:
         """把配置恢复成默认值 → 落盘/广播 → 派发通知。
@@ -240,6 +270,8 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
                     None if key == "all" else self.config
                 ))
             self._apply_reset(key)
+            # 重置也要规整：动态 range 收紧之后，声明处的 default 可能已经越界。
+            coerce_all(self)
             self._flush_locked()
             if key == "all":
                 self.broadcast_all()
@@ -444,13 +476,10 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
         # 有声明键：把键合成一个临时声明类挂上去，这样 cfg.键名 的点操作也在。
         # 声明了额外属性的键，那个位置放 Field 而不是裸值 —— 扫描器会把
         # default 摘出来放进 DEFAULTS、把 Field 收进 FIELDS，两边都对。
-        # 最终默认值可能被 defaults 覆盖了，所以 Field 换一份带新 default 的副本，
-        # 其余槽位（range / step / options ...）原样保留。
-        fields = getattr(cls, "FIELDS", None) or {}
-        attrs: dict = {}
-        for key, value in data.items():
-            field = fields.get(key)
-            attrs[key] = value if field is None else replace(field, default=value)
+        # 动态元数据生成的键交给 memory_keys_attrs 处理（它知道哪些是生成出来的）。
+        from xiaoe_config_manager.config_dot import memory_keys_attrs
+
+        attrs = memory_keys_attrs(cls, defaults)
         keys_cls = type(f"_{cls.__name__}MemoryKeys", (ConfigKeysBase,), attrs)
         memory_cls = type(f"{cls.__name__}Memory", (ConfigMemory, keys_cls), {})
         return memory_cls(data)
