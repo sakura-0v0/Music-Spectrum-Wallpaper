@@ -32,6 +32,7 @@ from xiaoe_config_manager import (
     ConfigMemory,
     DateField,
     DictField,
+    FloatField,
     GradientField,
     IntField,
     ImageField,
@@ -45,14 +46,12 @@ from xiaoe_config_manager import (
     Policy,
     NumberField,
     PathField,
-    RangeEndField,
     RangeField,
     TextField,
     default,
     meta_key,
     meta_slot,
     meta_slot_fields,
-    range_end,
 )
 
 
@@ -144,17 +143,54 @@ def test_redeclaring_an_inherited_key_still_conflicts():
 
 
 # ══════════════════════════════════════════════════════════════
-# 必填性：漏参数当场报错（而不是把值塞给隔壁参数）
+# 可选性：range / step 各自独立、各自可选
 # ══════════════════════════════════════════════════════════════
 
-def test_number_field_requires_range_and_step():
-    """``range`` / ``step`` 必填 —— 没有它们算不出滑块位置。"""
-    with pytest.raises(TypeError, match="range"):
-        NumberField(step=1)
-    with pytest.raises(TypeError, match="step"):
-        NumberField(range=(0, 10))
+def test_number_field_range_and_step_are_optional():
+    """``range`` / ``step`` 都可不给 —— 数据形状不欠控件什么。
+
+    「滑块要算位置」是**控件**的需求，控件那边缺信息会自己拦（见
+    ``SliderEntry`` / ``SpinEntry``）；声明处没有必要替它把关。
+    """
+    assert NumberField().range is None
+    assert NumberField().step is None
+    assert NumberField(default=3).step is None
+    assert NumberField(default=3, range=(0, 10)).step is None
+    assert NumberField(default=3, step=1).range is None
+
+
+def test_number_field_accepts_range_only():
+    """只有 ``range``：夹紧生效，不对齐网格。"""
+    f = IntField(default=5, range=(0, 10))
+    assert f.coerce(99) == 10                    # 夹到端点
+    assert f.coerce(7) == 7                      # 区间内原样，不吸附
+
+
+def test_number_field_accepts_step_only():
+    """只有 ``step``：无限域上的离散值（``step=2`` = 偶数），不夹紧。"""
+    f = IntField(default=0, step=2)
+    assert f.coerce(99) == 100                   # 吸附到格点，但不夹
+    assert f.coerce(-3) == -4
+    assert f.coerce(4) == 4
+    # 以 default 为网格基准：default 永远落在格上，开发者不用先算一遍
+    assert IntField(default=7, step=2).coerce(9) == 9
+
+
+def test_number_field_without_range_or_step_is_any_number():
+    """两个都不给：只剩类型检查，不夹也不对齐。"""
+    f = IntField(default=3)
+    assert f.coerce(99) == 99
+    assert f.coerce(-1000) == -1000
     with pytest.raises(TypeError):
-        NumberField()
+        f.coerce("abc")
+
+
+def test_float_field_without_step_keeps_full_precision():
+    """``FloatField`` 没给 step 就不裁精度 —— 它是「不限制的小数」。"""
+    f = FloatField(default=0.5)
+    assert f.coerce(0.123456789) == 0.123456789
+    # 要精度限制就写 step：浮点里 step 同时代表精度和步长
+    assert FloatField(default=0.5, step=0.001).coerce(0.123456789) == 0.123
 
 
 def test_number_field_rejects_positional_arguments():
@@ -244,9 +280,12 @@ def test_number_field_defines_range_shape(bad_range):
         NumberField(range=bad_range, step=1)
 
 
-@pytest.mark.parametrize("bad_step", [0, -1, -0.5, "1", None, True])
+@pytest.mark.parametrize("bad_step", [0, -1, -0.5, "1", True])
 def test_number_field_defines_step_shape(bad_step):
-    """``step`` 的类型是「正数」—— 非正数算不出滑块位置。"""
+    """``step`` 给了就必须是正数 —— 非正数算不出位置。
+
+    ``None`` 不在这里：那是「没给」，不是坏值（见上面那组可选性测试）。
+    """
     with pytest.raises(ValueError, match="step"):
         NumberField(range=(0, 10), step=bad_step)
 
@@ -1145,41 +1184,62 @@ def test_nested_meta_collision_still_raises():
 
 
 # ══════════════════════════════════════════════════════════════
-# RangeField.bounds：区间自己允许落在哪
+# RangeField 的两端定义域：low_bounds / high_bounds
 # ══════════════════════════════════════════════════════════════
+#
+# 这是唯一「分开设置」的槽位：两个柄各自有一个域。低端只看 low_bounds，
+# 高端只看 high_bounds，互不影响。
 
 def test_range_bounds_accepts_default_inside():
-    """默认区间落在 bounds 里 → 正常建。"""
-    f = RangeField(default=(0, 100), bounds=(0, 300))
-    assert f.default == [0, 100]
-    assert f.bounds == [0, 300]
+    """默认区间的两端各自落在自己的域里 → 正常建。"""
+    f = RangeField(default=(20, 80), low_bounds=(0, 90), high_bounds=(10, 100))
+    assert f.default == [20, 80]
+    assert f.low_bounds == [0, 90]
+    assert f.high_bounds == [10, 100]
+
+
+def test_range_bounds_can_be_set_per_end():
+    """只写一端也行 —— 另一端就是「那一端不设限」。"""
+    f = RangeField(default=(0, 100), low_bounds=(0, 40))
+    assert f.low_bounds == [0, 40]
+    assert f.high_bounds is None
 
 
 def test_range_bounds_rejects_default_outside():
-    """默认区间超出 bounds → 声明期 ValueError（写死的值没有「运行时再修」）。"""
-    with pytest.raises(ValueError, match="bounds"):
-        RangeField(default=(0, 400), bounds=(0, 300))
+    """默认值越出某一端的域 → 声明期 ValueError（写死的值没有「运行时再修」）。"""
+    with pytest.raises(ValueError, match="high_bounds"):
+        RangeField(default=(20, 140), high_bounds=(10, 100))
+    with pytest.raises(ValueError, match="low_bounds"):
+        RangeField(default=(-5, 80), low_bounds=(0, 90))
+
+
+def test_range_bounds_check_each_end_independently():
+    """两端各夹各的：低端被 low_bounds 夹、高端被 high_bounds 夹。"""
+    f = RangeField(default=(20, 80), low_bounds=(0, 50), high_bounds=(60, 100))
+    assert f.coerce((-40, 300)) == [0, 100]
+    assert f.coerce((30, 70)) == [30, 70]
 
 
 def test_range_bounds_checked_at_runtime():
-    """运行时写进来的区间也验 bounds，越界当场拒收。"""
+    """运行时写进来的区间也按各自的域夹回（和 NumberField 一致）。"""
     class K(ConfigKeysBase):
         v = IntField(
             default=50,
-            range=RangeField(default=(0, 100), bounds=(0, 300)), step=1)
+            range=RangeField(default=(0, 100), low_bounds=(0, 250),
+                             high_bounds=(50, 300)), step=1)
 
     class C(ConfigMemory, K):
         pass
 
     cfg = C()
-    cfg.v.dyn_meta.range.set([50, 280])            # 在里面
+    cfg.v.dyn_meta.range.set([50, 280])            # 在两边域里
     assert cfg.v.dyn_meta.range.get() == [50, 280]
-    with pytest.raises(ValueError, match="bounds"):
-        cfg.v.dyn_meta.range.set([0, 400])
+    cfg.v.dyn_meta.range.set([-10, 400])           # 两端各自夹回自己域
+    assert cfg.v.dyn_meta.range.get() == [0, 300]
 
 
 def test_range_bounds_absent_means_unbounded():
-    """不给 bounds 就是「不设限」—— 老写法一个字不用改。"""
+    """不给就是「那一端不设限」—— 老写法一个字不用改。"""
     class K(ConfigKeysBase):
         v = IntField(default=50, range=RangeField(default=(0, 100)), step=1)
 
@@ -1192,12 +1252,13 @@ def test_range_bounds_absent_means_unbounded():
 
 
 def test_range_bounds_can_be_dynamic():
-    """``bounds`` 自己写成 Field 也行 —— 那就是「元数据的元数据的元数据」。"""
+    """某一端的域写成 Field 也行 —— 那就是「元数据的元数据的元数据」。"""
     class K(ConfigKeysBase):
         v = IntField(
             default=50,
             range=RangeField(default=(0, 100),
-                             bounds=RangeField(default=(0, 300))),
+                             low_bounds=RangeField(default=(0, 250)),
+                             high_bounds=RangeField(default=(50, 300))),
             step=1,
         )
 
@@ -1205,59 +1266,101 @@ def test_range_bounds_can_be_dynamic():
         pass
 
     cfg = C()
-    nested = meta_key(meta_key("v", "range"), "bounds")
-    assert K.DEFAULTS[nested] == [0, 300]
-    cfg.item(nested).set([0, 500])
-    cfg.v.dyn_meta.range.set([0, 400])             # 放宽之后就能写了
-    assert cfg.v.dyn_meta.range.get() == [0, 400]
+    low_key = meta_key(meta_key("v", "range"), "low_bounds")
+    assert K.DEFAULTS[low_key] == [0, 250]
+    cfg.item(low_key).set([-50, 250])              # 把下端放宽
+    cfg.v.dyn_meta.range.set([-50, 400])           # 域放宽之后就写得进去
+    assert cfg.v.dyn_meta.range.get()[0] >= -50
 
 
 # ══════════════════════════════════════════════════════════════
-# RangeField.low / high / follow：两端各自的描述
+# RangeField 的槽位：和 NumberField 一一对应
 # ══════════════════════════════════════════════════════════════
+#
+# 这一组守的是「区间是**两个数的 NumberField**」：那边有的槽这边都有，
+# 只是每个槽同时管着两个数；比值多出来的只有「每端叫什么」和「谁让路」。
 
-def test_range_ends_accept_partial_dict():
-    """一端只写和另一端不一样的那几项 —— 缺的键按默认补齐。"""
-    f = RangeField(default=(0, 100), low={"label": "下限"}, high={"unit": "%"})
-    low = range_end(f.low)
-    high = range_end(f.high)
-    assert low == {"label": "下限", "desc": "", "step": None, "unit": ""}
-    assert high == {"label": "", "desc": "", "step": None, "unit": "%"}
-
-
-def test_range_ends_default_to_none():
-    """不写两端就是 ``None``（全用界面的默认叫法），老写法一个字不用改。"""
-    f = RangeField(default=(0, 100))
-    assert f.low is None
-    assert f.high is None
+def test_range_slots_mirror_number_field():
+    """``default`` / 两端定义域 / ``step`` / ``unit`` 四件套齐全且都可省。"""
+    f = RangeField(default=(20, 80), low_bounds=(0, 100),
+                   high_bounds=(0, 100), step=1, unit="%")
+    assert f.default == [20, 80]
+    assert f.low_bounds == [0, 100]
+    assert f.high_bounds == [0, 100]
+    assert f.step == 1
+    assert f.unit == "%"
+    assert f.low_label == "" and f.high_label == ""
     assert f.follow is False
 
 
-def test_range_ends_reject_unknown_key():
-    """端点描述只认四个键 —— 拼错的键当场拒收，不是静默忽略。"""
-    with pytest.raises(ValueError, match="不认识"):
-        RangeField(default=(0, 100), low={"labl": "下限"})
+def test_range_bounds_and_step_default_to_none():
+    """``low_bounds`` / ``high_bounds`` / ``step`` 不写就是 ``None``。"""
+    f = RangeField(default=(0, 100))
+    assert f.low_bounds is None
+    assert f.high_bounds is None
+    assert f.step is None
+    assert f.unit == ""
 
 
-def test_range_ends_reject_bad_types():
-    """``label`` / ``desc`` / ``unit`` 必须是 str，``step`` 必须是正数。"""
-    with pytest.raises(ValueError, match="str"):
-        RangeField(default=(0, 100), low={"label": 1})
+def test_range_field_slots_are_all_optional():
+    """``RangeField()`` 全空也合法 —— 它是「两个数的 NumberField」，口径一致。
+
+    ``default`` 不写 = 没给（形状检查器 ``_RANGE_INTERVAL`` 一直写着 ``None``
+    放行），不给就不验越界 / 网格。控件拿不到区间照样当场 ``ValueError``。
+    """
+    f = RangeField()
+    assert f.default is None
+    assert f.low_bounds is None
+    assert f.high_bounds is None
+    assert f.step is None
+    # 运行时补一个真区间也照常规整
+    assert f.coerce((0, 50)) == [0, 50]
+    assert f.coerce(None) is None
+
+
+def test_range_rejects_bad_step():
+    """``step`` 和非零步进用同一条判据：必须是正数。"""
     with pytest.raises(ValueError, match="step"):
-        RangeField(default=(0, 100), high={"step": 0})
+        RangeField(default=(0, 100), step=0)
 
 
-def test_range_ends_can_be_dynamic():
-    """``low`` / ``high`` 写成 ``RangeEndField`` 就是运行时可改的端点描述。"""
-    from xiaoe_config_manager import RangeEndField
+def test_range_clamps_into_bounds():
+    """运行时写越界的区间：夹进 ``bounds``（和 ``NumberField`` 一样，不拒收）。"""
+    f = RangeField(default=(20, 80), low_bounds=(0, 100),
+               high_bounds=(0, 100), step=1)
+    assert f.coerce((-30, 300)) == [0, 100]
+    assert f.coerce((90, 95)) == [90, 95]
 
+
+def test_range_snaps_to_step_grid():
+    """不在网格上的区间：对齐到最近的格点。"""
+    f = RangeField(default=(0.0, 1.0), low_bounds=(0.0, 1.0),
+               high_bounds=(0.0, 1.0), step=0.05)
+    assert f.coerce((0.53, 0.97)) == [0.55, 0.95]
+
+
+def test_range_default_outside_bounds_raises():
+    """默认值越界是声明自相矛盾 —— 它一写进去就会被夹掉。"""
+    with pytest.raises(ValueError, match="high_bounds"):
+        RangeField(default=(0, 400), high_bounds=(0, 300))
+
+
+def test_range_default_off_grid_raises():
+    """默认值对不上网格也是自相矛盾（滑块表达不了它）。"""
+    with pytest.raises(ValueError, match="网格"):
+        RangeField(default=(0.03, 1.0), low_bounds=(0.0, 1.0),
+                    high_bounds=(0.0, 1.0), step=0.05)
+
+
+def test_range_labels_can_be_dynamic():
+    """``low_label`` / ``high_label`` 写成 ``TextField`` 就是运行时可改的叫法。"""
     class K(ConfigKeysBase):
         v = IntField(
             default=50,
             range=RangeField(
                 default=(0, 100),
-                low=RangeEndField(default={"label": "下限"}),
-                follow=BoolField(default=False),
+                low_label=TextField(default="下限"),
+                high_label=TextField(default="上限"),
             ),
             step=1,
         )
@@ -1266,23 +1369,52 @@ def test_range_ends_can_be_dynamic():
         pass
 
     cfg = C()
-    low_key = meta_key(meta_key("v", "range"), "low")
-    assert cfg.item(low_key).get() == {
-        "label": "下限", "desc": "", "step": None, "unit": ""}
-    cfg.item(low_key).set({"label": "地面", "unit": "m"})
-    assert cfg.item(low_key).get()["label"] == "地面"
-    follow_key = meta_key(meta_key("v", "range"), "follow")
-    cfg.item(follow_key).set(True)
-    assert cfg.item(follow_key).get() is True
+    low_key = meta_key(meta_key("v", "range"), "low_label")
+    assert cfg.item(low_key).get() == "下限"
+    cfg.item(low_key).set("地面")
+    assert cfg.item(low_key).get() == "地面"
 
 
-def test_range_ends_runtime_set_fills_keys():
-    """运行时 set 一个半成品也会被补齐（``Policy.REPAIR``）。"""
-    from xiaoe_config_manager import RangeEndField
+def test_range_step_and_unit_can_be_dynamic():
+    """``step`` / ``unit`` 也是普通元数据槽，改了运行期就生效。"""
+    class K(ConfigKeysBase):
+        v = FloatField(
+            default=0.5,
+            range=RangeField(
+                default=(0.0, 1.0),
+                step=FloatField(default=0.05, range=(0.0, 1.0), step=0.01),
+                unit=TextField(default="%"),
+            ),
+            step=0.05,
+        )
 
-    f = RangeEndField()
-    assert f.coerce({"label": "下限"}) == {
-        "label": "下限", "desc": "", "step": None, "unit": ""}
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    step_key = meta_key(meta_key("v", "range"), "step")
+    cfg.item(step_key).set(0.1)
+    assert cfg.item(step_key).get() == 0.1
+    unit_key = meta_key(meta_key("v", "range"), "unit")
+    cfg.item(unit_key).set("dB")
+    assert cfg.item(unit_key).get() == "dB"
+
+
+def test_range_is_a_first_class_field():
+    """它能直接当配置项的值类型（不是只能塞进 ``NumberField.range``）。"""
+    class K(ConfigKeysBase):
+        r = RangeField(default=(20, 80), low_bounds=(0, 100),
+                    high_bounds=(0, 100), step=1)
+
+    class C(ConfigMemory, K):
+        pass
+
+    cfg = C()
+    assert cfg.r.get() == [20, 80]
+    cfg.r.set([-5, 120])
+    assert cfg.r.get() == [0, 100]
+    cfg.r.reset()
+    assert cfg.r.get() == [20, 80]
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1377,6 +1509,7 @@ def test_post_init_with_super_is_fine():
 
     Good(default="a")
     assert order == ["cross"]
+
 
 
 

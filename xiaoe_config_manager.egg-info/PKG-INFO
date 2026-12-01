@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: xiaoe-config-manager
-Version: 4.1.0
+Version: 5.0.0
 Summary: 多进程安全的 JSON 配置文件管理器，支持默认配置、动态重置与进程间自动同步
 License-Expression: MIT
 Project-URL: Homepage, https://github.com/xiaoe/xiaoe-config-manager
@@ -22,6 +22,7 @@ Provides-Extra: dev
 Requires-Dist: pytest>=8.3.5; extra == "dev"
 Dynamic: license-file
 
+# xiaoe-config-manager
 # xiaoe-config-manager
 
 多进程安全的 JSON 配置文件管理器，纯 Python 标准库实现，零依赖。配置值常驻进程内存，读写线程安全，落盘是原子替换，子进程通过队列自动同步。
@@ -79,7 +80,8 @@ pip install xiaoe-config-manager
 
 ## 快速开始
 
-声明Keys类，与Config类组合并实例化：
+1. 声明Keys类，
+2. 与Config类组合并实例化
 
 ```python
 from xiaoe_config_manager import Config, BoolField, ConfigKeysBase, IntField, TextField
@@ -104,16 +106,28 @@ cfg.flush()             # 立刻落盘，不等定时器
 字段类就是「这个配置项长什么样」的声明处：值的类型、范围、步进、单位、选项都写在
 这里一次。界面层直接读这些声明，不必在每个调用点再抄一遍。
 
-**范围、选项、单位这些都只是存储，不做校验。** `range=(0, 1080)` 不会在 `set(9999)`
-时抛错 —— 它是给控件（滑块上限、输入框步进）和命令行（打印 `500 px`）读的定义域，
-拦不拦由调用方决定。这个包负责的是「值怎么存、怎么写进 JSON、怎么通知」。
+**声明处这份 Field 也是规整规则，不只是存储。** `set` / `reset` / 加载三条边界都会
+拿它把值收敛成合法的那一份，所以存进内存、落进 JSON、广播给子进程、派发给订阅者
+的，始终是同一个已经合法化的值 —— 界面拿到什么就显示什么，不必再夹一次。
 
-| 字段类 | 值类型 | 必填 / 常用参数 |
+| 情况 | 结果 |
+|---|---|
+| 类型 / 形状根本不对（`IntField` 收到 `"abc"`、`ColorField` 收到字符串） | **抛** `TypeError` / `ValueError`，不写，内存停在调用前的合法状态 |
+| 数值超出 `range` | 夹进区间（`set(9999)` → `1080`） |
+| 数值不在 `step` 网格上 | 对齐到最近的格点（`0.53` → `0.55`） |
+| `ChoiceField` 收到不在 `options` 里的值 | 退回 `default`（`"nope"` → `"auto"`） |
+| 颜色分量越界 | 每个分量夹到 0~255 |
+
+**还没规整的**：`ListField` 的**每一项**（整个列表过形状，元素原样存）、`DateField`
+的日期文本（`fmt` 只给控件读）、`PathField` 的路径（存在性 / 后缀由界面和业务自己判）。
+这几处要的是业务级校验，属于调用方，不归这个包。
+
+| 字段类 | 值类型 | 常用参数 |
 |---|---|---|
 | `BoolField` | `bool \| None` | `default` |
 | `TextField` | `str \| None` | `default` |
-| `IntField` | `int \| None` | `range`、`step`，可选 `unit` |
-| `FloatField` | `float \| None` | `range`、`step`，可选 `unit` |
+| `IntField` | `int \| None` | 可选 `range` / `step` / `unit` |
+| `FloatField` | `float \| None` | 可选 `range` / `step` / `unit` |
 | `ChoiceField` | 由 `options` 决定 | `options`，可选 `store_index` |
 | `ColorField` | `list[int] \| None` | `default`，可选 `rgba` |
 | `PathField` | `str \| None` | `default`，可选 `mode` / `file_filter` / `start_dir` / `check_exists` |
@@ -122,6 +136,7 @@ cfg.flush()             # 立刻落盘，不等定时器
 | `DictField` | `dict \| None` | `fields`（键固定，逐个声明类型） |
 | `ListField` | `list[T] \| None` | `default`，可选 `item` |
 | `GradientField` | `list[dict] \| None` | 色标列表，每项 `{"pos": float, "color": [r,g,b,a]}` |
+| `RangeField` | `tuple \| list \| None` | 两个数的 `NumberField`：`default` / `low_bounds` / `high_bounds` / `step` / `unit` / `low_label` / `high_label` / `follow`（**都可省**）；也能当 `NumberField.range` 那个槽 |
 
 所有字段都支持 `title` / `desc` 两个描述性 slot。
 
@@ -129,10 +144,35 @@ cfg.flush()             # 立刻落盘，不等定时器
 `default` 推的，写出来是 `T`（没有约束），`cfg.键.get()` 会落成 `Any`。
 只在你要派生自己的字段类时才继承它。
 
+**想做「什么限制都没有的数值键」，用 `IntField` / `FloatField` 不写 `range`、
+不写 `step` 就行** —— 那才是它们的形状，类型检查照样在。不要为了「没有约束」
+退到 `ConfigField`：那个连类型检查都不做（运行时收到 `"abc"` 也会照存）。
+
+数值字段的 `range` 和 `step` **是两个独立的东西，各自可选**：
+
+* `range=(0, 100)`：只夹紧，不吸附网格；
+* `step=2`：只吸附网格 —— 语义是「无限域上的离散值」，值只能落在
+  `default + N*step` 上（`default=0, step=2` 就是全体偶数），不夹紧；
+* 两个都给：限额 + 网格，`range` 的 `lo` 就是网格基点；
+* 都不给：任意数，只查类型。
+
+「滑块 / 数字框必须能算出位置」是**控件**的要求，不是数据形状的要求 ——
+`SliderItem` / `SpinEntry` 拿到缺 `range` 或 `step` 的 Field 会当场
+`ValueError`，不会替你猜一个默认值。
+
 ```python
 class AppKeys(ConfigKeysBase):
     # 范围、步进、单位都写在声明处
     height = IntField(default=500, range=(0, 1080), step=1, unit="px")
+
+    # 只要夹紧、不要网格：不写 step
+    timeout = IntField(default=30, range=(0, 600), unit="秒")
+
+    # 只要网格、不要边界：值只能落在 default + N*step（default=0 时就是偶数）
+    frame = IntField(default=0, step=2)
+
+    # 什么限制都不要：两个都不写，只留类型检查
+    retries = IntField(default=3)
 
     # 小数：range 也要写成小数，否则滑块会停在整数之间（会当场抛 ValueError）
     opacity = FloatField(default=0.85, range=(0.0, 1.0), step=0.05)
@@ -153,7 +193,7 @@ class AppKeys(ConfigKeysBase):
     )
 ```
 
-> 老写法 `default(...)` 也还在，见 [旧写法 `default()`](#旧写法-default)。新代码建议用字段类。
+> 老写法 `default(...)` 也还可以使用，见 [旧写法 `default()`](#旧写法-default)。更推荐使用字段类。
 
 ### 点键访问和直接调用
 
@@ -177,7 +217,7 @@ class AppKeys(ConfigKeysBase):
    `list`、`dict`、`None` 之一，其它一律在类创建时抛 `TypeError`。判据是「它能不能
    当一个配置值」，不是猜作者想干嘛。类体里的方法、嵌套类、模块，以及下划线开头的
    名字，属于本来就不是配置项的东西，直接跳过，不算违规。
-3. 键名撞了保留字会当场抛 `TypeError`，不会静默跳过。检查分两层：先看固定清单（`config`、`fname`、`queues`、`default_config`、`item`、`memory`、`DEFAULTS`、`FIELDS`、`all` 等），再动态查实现类 MRO 上已有的属性名，所以 `get`、`set`、`on` 这些方法名同样不能当键名。`all` 尤其特殊：它是 `get('all')` 和 `reset('all')` 专用的键名。
+3. 键名撞了保留字会抛 `TypeError`，撞保留字只会破坏包的运作方式。检查分两层：先看固定清单（`config`、`fname`、`queues`、`default_config`、`item`、`memory`、`DEFAULTS`、`FIELDS`、`all` 等），再动态查实现类 MRO 上已有的属性名，所以 `get`、`set`、`on` 这些方法名同样不能当键名。`all` 尤其特殊：它是 `get('all')` 和 `reset('all')` 专用的键名。
 4. 一条继承链上重复声明同一个键会抛 `TypeError`。兄弟基类同名不拦，按 MRO 走，优先取左。
 
 ```python
@@ -204,7 +244,7 @@ class Broken(ConfigKeysBase):
 from xiaoe_config_manager import default
 
 class AppKeys(ConfigKeysBase):
-    app_name = default("myapp")       # 等价于 TextField(default="myapp")
+    app_name = default("myapp")       # 只是个字符串，不是 TextField
     timeout  = default(30)            # 类型是 int，但没有范围
     id_list  = default(None, list)    # 可空，第二个参数给类型
 ```
@@ -212,6 +252,14 @@ class AppKeys(ConfigKeysBase):
 它和字段类可以混用，扫描规则一致。**什么时候还值得用**：值就是一个裸的
 `str` / `int` / `list` / `dict`，确实不需要范围、选项、单位这些额外属性 —— 这时
 `default(30)` 比 `ConfigField(default=30)` 短一点。
+
+**`default(x)` ≠ `TextField(default=x)`，差得比看上去多。** 它运行时直接返回那个裸值
+（纯 dict 规则），所以**不进 `FIELDS`**：`.field` 是 `None`、`.dyn_meta` 抛
+`AttributeError`、`set` 不做任何类型或范围检查（`set("app_name", 123)` 就存成 `123`）。
+要这层能力就得换成对应的字段类 —— 能力边界见[上一节](#不写声明类什么时候够用)。
+
+需要注意它的类型推断有限：`default(None, list)` 只知道「是个 list」，元素类型要在
+用到的地方自己标；而 `ListField(item=DictField(...))` 连元素的形状都写清了。
 
 需要注意它的类型推断有限：`default(None, list)` 只知道「是个 list」，元素类型要在
 用到的地方自己标；而 `ListField(item=DictField(...))` 连元素的形状都写清了。
@@ -245,7 +293,7 @@ class AppKeys(ConfigKeysBase):
     name = ConfigField[str](default="")     # -> str（default 必须真的不是 None）
 ```
 
-`DictField` / `ListField` 的**元素**类型由它们自己的声明描述（`fields` / `item`），
+字段写法`DictField` / `ListField` 的**元素**类型由它们自己的声明描述（`fields` / `item`），
 不需要额外注解。
 
 > 只写裸值（`timeout = 30`）运行时行为完全一样，但点键访问就没有静态检查了。
@@ -259,7 +307,7 @@ class AppKeys(ConfigKeysBase):
 class AppKeys(ConfigKeysBase):
     height = IntField(default=500, range=(0, 1080), step=1, unit="px", title="高度")
 
-# ① 类上：整张表
+# ① 类上：整张表（不推荐）
 AppKeys.FIELDS["height"].range      # (0, 1080)
 AppKeys.FIELDS["height"].unit       # "px"
 AppKeys.DEFAULTS["height"]          # 500
@@ -281,13 +329,214 @@ AppKeys.FIELDS["app_name"].title    # ""（default() 没给 title）
 ```
 
 `collect_defaults(cls)` 是取 `DEFAULTS` 的函数形式，给「只要一份默认值字典」的
-场景用（比如建内存版配置）：
+场景用：
 
 ```python
 from xiaoe_config_manager import collect_defaults
 
 defaults = collect_defaults(AppKeys)     # {"height": 500, ...}
 ```
+
+### 元数据槽写成 Field：它就变成配置项
+
+标了「元数据槽」的位置（`range` / `step` / `unit` / `options` / `title` / `desc` …）
+写成 Field 之后，那个元数据本身就成了一条普通配置项 —— 能落盘、能广播、
+能 `on()`、子进程也读得到：
+
+```python
+class AudioKeys(ConfigKeysBase):
+    gain = IntField(
+        default=50,
+        range=RangeField(default=(0, 100)),        # ← 动态：量程是运行时给的
+        step=1,
+        unit=TextField(default="%"),               # ← 动态
+        title=TextField(default="增益"),            # ← 动态
+    )
+```
+
+**读写动态元数据槽的推荐写法**：`cfg.<键>.dyn_meta.<槽位>`。
+
+```python
+cfg.gain.dyn_meta.range.get()      # -> [0, 100]
+cfg.gain.dyn_meta.range.set([0, 200])
+cfg.gain.dyn_meta.unit.set("dB")
+cfg.gain.dyn_meta.title.reset()
+cfg.gain.dyn_meta.range.on(lambda v: ...)
+```
+
+`.dyn_meta` 只装**写成 Field 的那些槽位**，拿到的是 `ConfigItemProxy`
+（`get` / `set` / `reset` / `on` / `off`），不需要先判断「这个槽是静态还是动态」。
+静态槽位不在里面 —— 它们是固定参数，访问会抛 `AttributeError` 并说明怎么改。
+
+| 入口 | 静态槽位 | 动态槽位 | 没有动态元数据时 |
+|---|---|---|---|
+| `cfg.<键>.field.<槽>` | 裸值 | 代理 | `.field` 返回 Field 本体 |
+| `cfg.<键>.dyn_meta.<槽>` | **不给**（抛） | 代理 | 抛 `AttributeError` |
+
+> **内部会生成一条扁平键。** 每个动态槽位在 `DEFAULTS` 和落盘 JSON 里都会多出一条
+> 键，名字是 `<键名>_<槽名>_dynamic_meta`（`meta_key()` 是唯一实现）。它确实是一
+> 条普通配置键 —— 你硬要 `cfg.gain_range_dynamic_meta.set(...)` 也能跑通，行为
+> 完全一致。但那是**内部命名**：别依赖它、别手写进代码。理由有三条：
+>
+> * 它是实现细节，命名规则以后可能改，`.dyn_meta.range` 不会；
+> * 手写容易和作者自己的键撞（撞上了当场 `TypeError`）；
+> * 看不出「改它会让宿主键跟着重算」，而 `.dyn_meta.range` 一眼就知道是在动量程。
+>
+> 所以：**推荐一律 `cfg.<键>.dyn_meta.<槽位>`**，把 `_dynamic_meta` 当成"内部是
+> 怎么存的"去看待就够了。
+
+槽位给裸值（`range=(0, 100)`）时它就是个普通参数 —— 不多一条键，行为也不变。
+
+**元数据的元数据**：一个槽位指向的 Field 自己也可以有动态槽位，生成键继续当
+键名用，再套一层同样的规则。任意深度都成立，取法不变：
+
+```python
+class AudioKeys(ConfigKeysBase):
+    gain = IntField(
+        default=50,
+        range=RangeField(
+            default=(0, 100),
+            low_bounds=RangeField(default=(0, 200)),   # ← 下限的可动范围，也是配置项
+            high_bounds=RangeField(default=(100, 300)),   # ← 上限的可动范围
+            title=TextField(default="增益量程"),    # ← 区间的标题，也是配置项
+        ),
+        step=1,
+    )
+
+cfg.gain.dyn_meta.range.get()                    # -> [0, 100]
+cfg.gain.dyn_meta.range.dyn_meta.title.get()     # -> "增益量程"
+cfg.gain.dyn_meta.range.dyn_meta.low_bounds.set([0, 400])
+```
+
+内部分级生成键（`gain_range_dynamic_meta_title_dynamic_meta`），但和顶层一样：
+**别记名字，从 `.dyn_meta` 指过去**。改最内层只影响它自己，改 `range` 本体才
+连带重算宿主键。
+
+**`RangeField` 是两个数的 `NumberField`**：它是一个**普通的一等字段**，既能
+直接当配置项的值类型（`demo_range = RangeField(default=(20, 80))`），也能当
+`NumberField` 的 `range` 槽。槽位和 `NumberField` 一一对应：
+
+| `NumberField` | `RangeField` | 管什么 |
+|---|---|---|
+| `default` | `default` | 一个数 ↔ 一对数 |
+| `range` | `low_bounds` / `high_bounds` | 每一端各自允许落在哪 |
+| `step` | `step` | 网格与小数位 |
+| `unit` | `unit` | 单位文本（进提示，不进数字框） |
+
+**只有 `range` 拆成了两个** —— 这是唯一「分开设置」的槽位：两个柄各有各的
+定义域。比值多出来的只有「每端叫什么」和「谁让路」：
+
+```python
+range=RangeField(
+    default=(20, 80),
+    low_bounds=(0, 90),      # 下限能拖到哪
+    high_bounds=(10, 100),   # 上限能拖到哪
+    step=1,
+    unit="%",
+    low_label="下限",
+    high_label="上限",
+    follow=False,      # 拖过头时阻止；True = 推着另一端走
+)
+```
+
+`default` / `low_bounds` / `high_bounds` / `step` / `unit` 都能省 —— 和
+`NumberField` 的 `default` / `range` / `step` 同一个口径，`None` = 这一项没给
+（`low_bounds` / `high_bounds` 的 `None` 还多一层意思：那一端不设限）。写成
+`TextField(default=...)` / `FloatField(...)` / `RangeField(...)` 它们就是运行时
+可改的。
+
+「画双柄滑块要能算出位置」是**控件**的需求：`RangeItem` 拿不到行程会当场
+`ValueError`，声明处不替它把关。
+
+越界和不在网格上的值**会被规整**（每一端夹进自己的域、对齐格点），和
+`NumberField` 一模一样；只有形状不对（不是两个数、`min > max`）才当场抛。
+
+### 写自定义 Field：`MetaSlot` + `meta_slot`
+
+自己的 `ConfigField` 子类想要「某个属性可运行时改」，就把它做成元数据槽：
+
+```python
+from dataclasses import dataclass
+
+from xiaoe_config_manager import ConfigField, IsNonBlank, MetaSlot, meta_slot
+
+@dataclass(frozen=True, kw_only=True)
+class ToneField(ConfigField[str]):
+    #: 音色；写成 TextField(default=...) 就变成运行时可改的配置项
+    tone: MetaSlot[str] = "温暖"
+    #: 带约束的槽才需要 meta_slot
+    note: MetaSlot[str] = meta_slot("", check=IsNonBlank())
+```
+
+`MetaSlot[...]` 这个注解**本身就是表态** —— 只写类型时直接赋值，不用调工厂。
+
+| 名字 | 用途 |
+|---|---|
+| `MetaSlot[T]` | 元数据槽：收裸值 `T`，或者一个 `ConfigField`（动态） |
+| `EncSlot[T]` | 编码槽：只收裸值 `T`，永远不能写成 Field |
+| `meta_slot(default, *, required=False, check=None)` | 必填 / 带校验器的元数据槽 |
+| `enc_slot(default, *, required=False, check=None)` | 同上，给编码槽用 |
+| `meta_slot_fields(field)` | 这个 Field 上哪些槽位写成了 Field（= 哪些是动态的） |
+| `check_declared_slots(field)` | 声明期验每个槽位的静态值（`__post_init__` 已自动调） |
+| `check_slot_declaration(cls)` | 声明期查漏标（`ConfigField` 子类创建时自动调） |
+
+**每个新增字段都必须表态**是哪一类，否则**定义这个类时**直接 `TypeError`：
+
+| 类别 | 怎么写 | 含义 |
+|---|---|---|
+| 元数据槽 | `MetaSlot[T]` | 环境给的约束，运行时可换 |
+| 编码方式 | `EncSlot[T]` | 数据的存法，永远不能写成 Field |
+
+漏标不会报运行错误，只会让那个属性**永远**改不了 —— 所以框架在声明期就拦下。
+`default` 豁免：它是这个值本身，不是「这个值长什么样」。
+
+### 校验器：声明期和运行期共用同一套判据
+
+一个值合不合法（`Check`）算一遍，不合法怎么办（`Policy`）按位置分：
+
+| 位置 | 策略 | 为什么 |
+|---|---|---|
+| 槽位 / `default`（写死在代码里） | `RAISE` | 写错了就是写错了，只能拒收 |
+| 运行期的值（来自用户 / 文件 / 子进程） | `REPAIR` / `DEFAULT` | 不拒收，只夹紧 / 归默认 |
+
+```python
+from xiaoe_config_manager import Check, ConfigField, Policy
+
+class WavPath(Check):
+    """路径必须以 .wav 结尾；少写后缀就补上。"""
+
+    def __init__(self):
+        super().__init__(
+            label="以 .wav 结尾的路径",
+            run=lambda v: isinstance(v, str) and v.lower().endswith(".wav"),
+            hint="只支持 wav 格式。",
+            fix=lambda v: v if v.lower().endswith(".wav") else v + ".wav",
+        )
+```
+
+同一个 `WavPath()` 实例两处都能用：
+
+```python
+# ① 静态槽：策略是 RAISE，不合法当场拒收
+out_path: MetaSlot[str] = meta_slot("", check=WavPath())
+
+# ② 运行期的值：策略是 REPAIR，少了后缀就补上
+@dataclass(frozen=True, kw_only=True)
+class SampleField(ConfigField[str]):
+    policy = Policy.REPAIR
+    def rules(self, meta=None):
+        return (WavPath(),)
+```
+
+| 名字 | 用途 |
+|---|---|
+| `Check(label, run, hint="", fix=None)` | 一条判据。`run` 必须**全函数**（不抛），`fix` 为 `None` = 修不了 |
+| `Policy` | `RAISE` / `REPAIR` / `DEFAULT`，每个 Field 一个 |
+| `ConfigField.rules(meta)` | 运行期的判据表，**类型判据永远排第一** |
+| 内置：`IsType` / `IsOneOf` / `IsNumber` / `IsPositive` / `InRange` / `IsNonEmptySeq` / `IsNonBlank` / `IsCallable` / `IsIntervalShape` / `IsStepShape` | 够用就不必自己写 |
+
+`fix` 修出来的值必须自己过得了 `run`，否则 `repair()` 直接断言失败 ——
+「内存里那份值永远合法」这条不能靠人肉 review 守。
 
 ## 值的类型：`ConfigValue` 与 `DATA_TYPES`
 
@@ -495,8 +744,11 @@ mem.speed.get()                 # 50
 mem.speed.set(60)               # 只改内存
 mem.speed.reset()               # 回到 50
 
-mem2 = AppMemory({"speed": 99}) # 一份 dict 盖在声明默认值上面，同时是 reset 目标
+mem2 = AppMemory({"speed": 99}) # 给了 dict 就是整份默认值，同时是 reset 目标
 ```
+
+`mem2` 的键集合就是 `{"speed"}` —— `enable` 不存在，和文件版给 `default_config`
+时的行为一样。要保留声明里的键就自己合 `{**AppKeys.DEFAULTS, "speed": 99}`。
 
 ## 动态默认值
 
@@ -525,7 +777,92 @@ cfg = Config(
 cfg.reset("all")    # 重置时会重新调用回调
 ```
 
-初始化时默认值的优先级是：`default_config_callback`（仅当 `init_use_callback=True`）高于 `default_config`，`default_config` 高于类声明的 `DEFAULTS`。也就是说，显式传了 `default_config` 时声明里的默认值不参与，要合并请自己合。
+## 默认值：三选一，选中的那一份独占
+
+构造时**只挑一份**当默认值（`reset` 的目标），另外两份完全不参与。挑的顺序是：
+
+| 顺序 | 什么时候用这一份 | 结果 |
+|---|---|---|
+| ① | 给了 `default_config_callback` 且 `init_use_callback=True` | 用回调的返回值 |
+| ② | 否则给了 `default_config`（**空 dict `{}` 也算给了**） | 用传进来那一份 |
+| ③ | 两者都没有 | 用类声明的 `DEFAULTS` |
+
+**这是"独占"，不是"优先级高一点"。** 走到 ① 就不再并 `default_config`，走到 ② 就不再
+并 `DEFAULTS`。想让三份叠加，代码里没有隐藏的层叠 —— 自己合：
+
+```python
+cfg = AppConfig("app", default_config={**AppKeys.DEFAULTS, "port": 9000})
+```
+
+`Config`（文件）、`ConfigMemory`（内存）、`ConfigInChildProcessPipe`（子进程）**用的是同一条
+规则**：前两者各自挑，子进程那版不自己挑（它的默认值由主进程广播下来）。
+所以换后端不会改变"配置里有哪些键"。
+
+`init_use_callback=False` 只是跳过 ①，退到 ②/③ —— 它不影响 `reset` 时对回调的调用
+（`reset` 总会重新调回调）。
+
+## 不写声明类：什么时候够用
+
+键名运行时才凑得出来（主题变量、热键表、`步骤|标签` 这类）、默认值也是一张算出来的表 ——
+这时不必为了「当配置用」去造一个 `ConfigKeysBase` 子类，给一份 dict 就够：
+
+```python
+cfg = Config("perf", default_config=基线表())    # 要落盘
+cfg = ConfigMemory({"x": 1})                    # 只在内存
+
+cfg.get("步骤|标签")        # 读
+cfg.set("步骤|标签", 5)     # 写：落盘 / 合并写盘 / 原子写 / 广播 / 派发，一样不少
+cfg.reset("步骤|标签")      # 回到 dict 里那个值
+cfg.on("步骤|标签", cb)     # 订阅，签名 (value)
+cfg.get("all")              # 整份
+```
+
+照常可用的：原子写（`mkstemp` + `os.replace` + Windows `PermissionError` 重试）、
+`save_delay` 合并写盘（默认 0.5s）、`config_lock`（可重入）、构造时读盘并用这份 dict
+补齐缺键、`reset` / `on` / `value_changed`、三个后端语义一致、子进程广播。
+**只有「声明」带出来的那几样会没有** —— 见下表。
+
+### 能力边界
+
+声明里给的是**裸值**还是 **Field**，决定规整；有没有**类属性声明**，决定点操作。两件事互不牵连：
+
+| 定义方式 | `cfg.键` 点操作 | 缺键补默认 | 规整 | `item().field` | `item().dyn_meta` |
+|---|---|---|---|---|---|
+| 纯 dict（`default_config=` / `ConfigMemory({...})`） | ✗ | 只有 dict 里那些 | ✗ | `None` | `AttributeError` |
+| 类里声明裸值 `speed = 50` | ✓ | ✓ | ✗ | `None` | `AttributeError` |
+| 类里声明 `default(50)` | ✓ | ✓ | ✗ | `None` | `AttributeError` |
+| 类里声明 Field | ✓ | ✓ | ✓ | Field | 有动态槽才有 |
+| 声明 Field + `default_config=` | ✓ | 只有 dict 里的键 | ✓ | Field | 同上 |
+| 声明 Field + `default_config_callback` | ✓ | 只有回调返回的键 | ✓ | Field | 同上 |
+
+**规整**指：超 `range` 夹回端点、不在 `step` 网格上吸附、`ChoiceField` 选项不认退默认、
+形状不对抛 `TypeError`。只有 Field 有这一层 —— 裸值、`default()`、纯 dict 的键都是原样存。
+`range` / `step` 各自可选，**只规整声明了的那一项**：只给 `range` 就只夹紧，只给 `step`
+就只吸附（`step` 同时代表浮点的精度），两个都不给就只剩类型检查。
+
+**点操作**来自类上的 `DEFAULTS` 扫描。纯 dict 没有这一层，但 `cfg.get("speed")` 和
+`cfg.item("speed").get()` 照常；`.field` 给 `None`、`.dyn_meta` 抛 `AttributeError`
+（没有 Field 就没有动态元数据 —— 声明了 Field 但槽位全是裸值的，也同样没有）。
+
+**两条会咬人的**：
+
+1. 给了 `default_config`（或 `default_config_callback` 的返回值）就是**整份**默认值，
+   `DEFAULTS` 整份不参与。只给一部分键时，声明里其它键**根本不存在**（`get` 抛
+   `KeyError`，`reset("all")` 之后也还是没有）。要合并就自己写
+   `{**AppKeys.DEFAULTS, **你的}`。
+2. **空 dict 也算"给了"**：`Config(path, default_config={})` / `ConfigMemory({})` 是
+   一份空配置，不是"退回声明默认值"。要后者就别传这个参数。
+
+**这条规则三个后端一样**（`Config` / `ConfigMemory` / 子进程那版不自己挑默认值，
+它由主进程广播下来）。想换后端不会改变键集合。
+
+**未声明的键**：`set` 接受（临时状态方便），但 `reset("那个键")` 抛 `KeyError`，
+`reset("all")` 会把它丢掉 —— 它在配置里，却不在任何一份默认值里。
+
+**规整是按实例自己类上的 `FIELDS` 做的**，不是按主进程的。子进程那边没挂声明，
+它 `set` 完之后本地那份就还是原样（乐观写），要等主进程规整完、把广播带回来才纠正；
+挂上同一份声明就没有这一段 —— 两边同时收敛。所以子进程也要 `ConfigInChildProcessPipe,
+AppKeys` 一起挂。
 
 ## API 参考
 
@@ -571,9 +908,9 @@ Config(
 | 参数 | 说明 |
 |---|---|
 | `file_name` | 配置文件名，不含 `.json` |
-| `default_config` | 静态默认值，缺失的键自动补齐 |
-| `default_config_callback` | 动态默认值回调，参数是当前配置，重置时再次调用 |
-| `init_use_callback` | 初始化时是否用回调拿默认值 |
+| `default_config` | 静态默认值。**给了就是整份**（不并 `DEFAULTS`），缺失的键自动补齐 |
+| `default_config_callback` | 动态默认值回调，参数是当前配置，重置时再次调用。**给了就整份用它** |
+| `init_use_callback` | 初始化时是否用回调拿默认值（`False` 只是跳过回调层，退到 `default_config` / `DEFAULTS`） |
 | `save_delay` | `set` 后延迟多少秒落盘，窗口内多次写合并成一次。`<= 0` 表示每次立即写 |
 | `save_on_exit` | 是否注册 `atexit`，进程正常退出时自动 flush |
 
@@ -589,7 +926,7 @@ Config(
 
 | 项 | 说明                        |
 |---|---------------------------|
-| `ConfigMemory(default_config=None)` | 配置初始值                     |
+| `ConfigMemory(default_config=None)` | 配置初始值。**给了就是整份**默认值，不与声明合并 |
 | `get(缺键)` / `reset(缺键)` | 抛 `KeyError`，与文件版一致       |
 | `get('all')` | 返回整份配置的深拷贝                |
 | `set(key, value)` | `key="all"` 抛 `TypeError` |
@@ -600,7 +937,7 @@ Config(
 |---|---|
 | `ConfigKeysBase` | 纯声明基类，`DEFAULTS` 是普通 dict，`FIELDS` 是字段对象表，任何后端都能消费 |
 | `ConfigDeclareMixin` | 把声明键做成实例上的 property，`ConfigBase` 已继承 |
-| `ConfigItemProxy[T]` | 字段句柄，有 `.get()` / `.set(v)` / `.reset()` / `.on(cb)` / `.off(cb)`，以及 `.key` / `.field` |
+| `ConfigItemProxy[T]` | 字段句柄，有 `.get()` / `.set(v)` / `.reset()` / `.on(cb)` / `.off(cb)`，以及 `.key` / `.field` / `.dyn_meta`。`.field` 是「这份声明长什么样」，`.dyn_meta.<槽位>` 是「那个槽位的配置项」（见上） |
 | `collect_defaults(cls)` | 扫出一个类认哪些键、默认值各是多少 |
 | `default(value)` / `default(None, type_)` | 旧写法，只声明默认值和类型提示 |
 
@@ -608,15 +945,16 @@ Config(
 
 ### 字段类
 
-`ConfigField` 是基类，下面这些都是它的子类。**它们只描述值的形状，不做校验** ——
-范围、选项这些是「定义域」，存进 `FIELDS` 供界面层读，`set()` 时不会拿去拦。
+`ConfigField` 是基类，下面这些都是它的子类。**它们既是声明，也是规整规则** ——
+范围、选项、步进写在声明处一次，声明期验默认值、运行期验写入值（越界夹回、选项
+不认识退默认、形状不对直接抛），界面因此不用再夹一遍。
 
 | 类 | 值类型 | 独有参数 |
 |---|---|---|
 | `ConfigField` | 由 `default` 决定 | —（基类，别直接用） |
 | `BoolField` | `bool \| None` | — |
-| `NumberField` | `int \| float \| None` | `range`、`step`、`unit` |
-| `IntField` | `int \| None` | 同上，要求 `step` 和 `default` 都是整数 |
+| `NumberField` | `int \| float \| None` | `range`、`step`、`unit`（前两个各自可选） |
+| `IntField` | `int \| None` | 同上，`step` 给了就必须是整数、`default` 必须是整数 |
 | `FloatField` | `float \| None` | 同上，`default` 接受任何数 |
 | `ChoiceField` | 由 `options` 决定 | `options`、`store_index` |
 | `ColorField` | `list[int] \| None` | `rgba` |
@@ -627,6 +965,7 @@ Config(
 | `DictField` | `dict \| None` | `fields`（键固定） |
 | `ListField` | `list[T] \| None` | `item` |
 | `GradientField` | `list[dict] \| None` | `item`（自动填成色标形状） |
+| `RangeField` | `tuple \| list \| None` | 两个数的 `NumberField`：`low_bounds` / `high_bounds` / `step` / `unit` / `low_label` / `high_label` / `follow`（`default` 和这些都各自可选） |
 
 公共参数：`default`、`title`、`desc`。
 
@@ -669,7 +1008,7 @@ ConfigInChildProcessPipe(config_set_queue, config_get_queue)
 | `on` / `off` / `value_changed` / `off_value_changed` | 订阅，跨进程变更自动派发到这里 |
 | `close()` | 停止同步线程 |
 
-`get("all")` 是快照而不是实时值：自己刚 `set` 的一定在，别的进程刚写的可能还没到。要严格最新就回主进程读。
+`get("all")` 是快照而不是实时值：自己刚 `set` 的一定在，别的进程刚写的可能还没到。
 
 ## 注意事项
 
@@ -682,8 +1021,9 @@ ConfigInChildProcessPipe(config_set_queue, config_get_queue)
 
 **落盘与读取**
 
-- `set` 返回时值只在内存里，要保证已经进文件就调 `flush()`。强杀进程时 `atexit` 不跑，窗口内的改动会丢
-- 程序运行期间手改配置文件不生效，记住这一条能省很多排查时间
+- `set` 返回时值只在内存里，要保证已经进文件就调 `flush()`，但是通常没必要刻意调用
+- 强杀进程时 `atexit` 不跑，窗口内的改动会丢
+- 程序运行期间手改配置文件不生效
 - 子进程的 `get('all')` 是最近一次广播的快照，要实时值就回主进程读
 - 子进程 `reset()` 返回时通知还没发，别在它后面立刻断言回调已经跑过
 
@@ -695,3 +1035,4 @@ ConfigInChildProcessPipe(config_set_queue, config_get_queue)
 ## 许可证
 
 MIT
+

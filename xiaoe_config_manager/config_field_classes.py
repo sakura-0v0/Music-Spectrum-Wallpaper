@@ -223,103 +223,11 @@ class _RangeInterval(TypeCheck):
         return super().violation(name, value)
 
 
-#: 区间某一端的描述里允许出现哪些键。
-_END_KEYS = ("label", "desc", "step", "unit")
-
-#: 端点描述缺省值：``label`` 空串 = 「用界面默认的叫法（最低 / 最高）」，
-#: ``step`` 为 ``None`` = 「按值的类型推一个」（整数 1、小数 0.01）。
-_END_DEFAULTS: dict = {"label": "", "desc": "", "step": None, "unit": ""}
-
-
-def range_end(value) -> dict:
-    """把「区间某一端的描述」补齐成四键 ``{"label", "desc", "step", "unit"}``。
-
-    声明处允许只写**和另一端不一样**的那几项（``{"label": "下限"}``），
-    读的一侧一律过这个函数 —— 于是"写一半"和"写全"在消费侧没有区别。
-
-    Args:
-        value: 端点描述（可能只写了部分键，也可能是 ``None``）。
-
-    Returns:
-        补齐后的新 dict（不就地改传入的那个）。
-
-    Examples:
-        >>> range_end({"label": "下限"})
-        {'label': '下限', 'desc': '', 'step': None, 'unit': ''}
-        >>> range_end(None)
-        {'label': '', 'desc': '', 'step': None, 'unit': ''}
-    """
-    if not value:
-        return dict(_END_DEFAULTS)
-    return {**_END_DEFAULTS, **value}
-
-
-class _EndBundle(Check):
-    """区间某一端的描述是一个 dict：``{"label", "desc", "step", "unit"}``。
-
-    ``fix`` = 补齐缺的键（部分写入 ``{"label": "下限"}`` 是合法意图，不是漏写）——
-    所以这个校验器能同时用在两处：声明期（只看形状）和运行期（``RangeField``
-    的 ``coerce``，要补齐）。
-    """
-
-    def __init__(self) -> None:
-        def run(value) -> bool:
-            if value is None:
-                return True
-            if not isinstance(value, dict):
-                return False
-            if set(value) - set(_END_KEYS):
-                return False
-            for key in ("label", "desc", "unit"):
-                if key in value and not isinstance(value[key], str):
-                    return False
-            if value.get("step") is not None:
-                try:
-                    _check_step(value["step"])
-                except ValueError:
-                    return False
-            return True
-
-        def fix(value):
-            if value is None:
-                return None
-            return {**_END_DEFAULTS, **value}
-
-        super().__init__(
-            label='{"label": str, "desc": str, "step": 正数或 None, "unit": str}',
-            run=run,
-            hint=("一端只写它和另一端不一样的地方，比如 {\"label\": \"下限\"}；"
-                  "step=None 表示按值的类型推（整数 → 1，小数 → 0.01）。"),
-            fix=fix,
-        )
-
-    def violation(self, name: str, value) -> str:
-        if not isinstance(value, dict):
-            return (f"{name} 的类型是 dict（端点描述），实际是 "
-                    f"{type(value).__name__}：{value!r}。"
-                    f"写成 {{\"label\": \"最低\"}} 这种。")
-        extra = sorted(set(value) - set(_END_KEYS))
-        if extra:
-            return (f"{name} 里有不认识的键 {extra}。端点描述只认 "
-                    f"{list(_END_KEYS)}。")
-        for key in ("label", "desc", "unit"):
-            if key in value and not isinstance(value[key], str):
-                return (f"{name}[{key!r}] 的类型是 str，实际是 "
-                        f"{type(value[key]).__name__}：{value[key]!r}。")
-        if value.get("step") is not None:
-            try:
-                _check_step(value["step"])
-            except ValueError as exc:
-                return f"{name}[step] 不合法：{exc}"
-        return super().violation(name, value)
-
-
 #: 三个只在本模块用的校验器实例 —— 它们的判据要点名 ``ConfigField`` / ``_as_range``，
 #: 所以写成类 + 这里的单例，而不是塞进 :mod:`config_check`（那里只放通用的）。
 _FIELDS_TABLE = _FieldsTable()
 _ITEM_IS_FIELD = _ItemIsField()
 _RANGE_INTERVAL = _RangeInterval()
-_END_BUNDLE = _EndBundle()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -359,14 +267,22 @@ class NumberField(ConfigField[T]):
     ``FloatField(default=0.5)`` 天然只收小数，写的人不用额外说明，
     读的人（IDE / CLI）也不用推断。
 
-    范围和步进都必填 —— 少一个就算不出滑块位置（``(value - min) / step``）。
+    范围和步进**各自可选**，两者互相独立：
+    ``range`` 管「夹在哪」，``step`` 管「落在网格上」。可以只给其中一个
+    （只给 ``step=2`` = 值只能落在 ``default + N*2`` 上），也可以两个都给，
+    也可以都不给。
+
+    都不给时就是一个**任意数**：只保留类型检查（``int`` / ``float`` 的形状），
+    既不夹紧也不对齐。要画滑块 / 数字框的控件自己会拦 —— 那是控件需要的信息，
+    不是数据形状需要的。
 
     Args:
         default: 默认值。
         title: 行标题。
         desc: 补充说明。
-        range: ``(min, max)``，两个数值且 ``min <= max``。
+        range: ``(min, max)``，两个数值且 ``min <= max``。``None`` = 不夹紧。
         step: 正数步进，同时决定显示几位小数（``1`` → 无小数，``0.01`` → 两位）。
+            ``None`` = 不对齐网格、也不按它定精度。
         unit: 单位文本（如 ``"px"``），CLI 输出和滑块提示都会用。
 
     Raises:
@@ -374,16 +290,16 @@ class NumberField(ConfigField[T]):
             或整数区间配了小数步进。
     """
 
-    #: ``(min, max)``。必填。
+    #: ``(min, max)``。**可选** —— ``None`` 表示这个值不被夹紧。
     #:
     #: 元数据槽：写成 ``RangeField(default=(0, 100))`` 就变成动态的 ——
     #: ``cfg.<键名>.field.range`` 拿到的是 ``<键名>_range_dynamic_meta`` 这个配置项的代理，
     #: ``.set((0, 200))`` 之后所有绑这个键的控件一起换范围。
-    range: MetaSlot[tuple | list] = meta_slot(
-        required=True, check=IsIntervalShape())
+    range: MetaSlot[tuple | list | None] = meta_slot(
+        None, check=IsIntervalShape())
 
-    #: 步进。必填 —— 决定显示几位小数。
-    step: MetaSlot[float | int] = meta_slot(required=True, check=IsStepShape())
+    #: 步进。**可选** —— ``None`` 表示不对齐网格。
+    step: MetaSlot[float | int | None] = meta_slot(None, check=IsStepShape())
 
     #: 单位文本，如 ``"px"``。元数据槽。
     unit: MetaSlot[str] = ""
@@ -406,14 +322,17 @@ class NumberField(ConfigField[T]):
         super().__post_init__()
         dynamic = {name for name in _slot_names_of(type(self))
                    if isinstance(getattr(self, name), ConfigField)}
-        lo_hi = _as_range(self.range) if "range" not in dynamic else None
+        lo_hi = None
+        if "range" not in dynamic and self.range is not None:
+            lo_hi = _as_range(self.range)
         # 整数区间配小数步进：每步都落在整数之间，显示值和实际值必然错位。
         # 任一边是动态的就跳过 —— 那条约束要等运行时的真值才知道成不成立。
+        # 两个槽位都可能是 None（各自可选），所以这里额外的判空只在本条约束上。
         if lo_hi is not None and "step" not in dynamic:
             int_range = all(isinstance(v, int) and not isinstance(v, bool)
                             for v in lo_hi)
             int_step = isinstance(self.step, int) and not isinstance(self.step, bool)
-            if int_range and not int_step:
+            if int_range and self.step is not None and not int_step:
                 raise ValueError(
                     f"range={self.range} 是整数区间，step={self.step!r} 却是小数 —— "
                     f"滑块会停在整数之间。要小数请把 range 也写成小数"
@@ -423,39 +342,47 @@ class NumberField(ConfigField[T]):
         self._check_default_in_range(lo_hi, dynamic)
 
     def _check_default_in_range(self, lo_hi: tuple | None, dynamic: set) -> None:
-        """``default`` 必须落在 ``range`` 里、且能对到 ``step`` 网格上。
+        """``default`` 落在 ``range`` 里、且对得上 ``step`` 网格（给了哪条验哪条）。
 
         两条任一不满足都是**声明自相矛盾** —— ``coerce`` 会把它改掉，于是
-        读者看到的默认值根本不是会生效的那个。
+        读者看到的默认值根本不是会生效的那个。两个槽位都是可选的，所以这里
+        逐条判空：没给 ``range`` 就不验越界，没给 ``step`` 就不验网格。
 
         Args:
-            lo_hi: 规范化后的 ``(lo, hi)``；``None`` = ``range`` 是动态的，验不了。
+            lo_hi: 规范化后的 ``(lo, hi)``；``None`` = 没给 ``range`` 或它是动态的。
             dynamic: 哪些槽位是动态的（动态的 ``step`` 也验不了）。
 
         Raises:
             ValueError: ``default`` 越界，或落在网格外。
         """
-        if self.default is None or lo_hi is None:
+        if self.default is None:
             return
-        lo, hi = lo_hi
-        if self.default < lo or self.default > hi:
-            raise ValueError(
-                f"default={self.default} 落在 range={lo_hi} 之外。"
-                f"这个值一写进去就会被夹成 {lo if self.default < lo else hi}，"
-                f"所以它不是一个真正生效的默认值。要么改 default，要么放宽 range。"
-            )
+        lo = hi = None
+        if lo_hi is not None:
+            lo, hi = lo_hi
+            if self.default < lo or self.default > hi:
+                raise ValueError(
+                    f"default={self.default} 落在 range={lo_hi} 之外。"
+                    f"这个值一写进去就会被夹成 {lo if self.default < lo else hi}，"
+                    f"所以它不是一个真正生效的默认值。要么改 default，要么放宽 range。"
+                )
         if "step" in dynamic:
             return
         step = self.step
         if not _is_number(step) or step <= 0:
             return
-        k = round((self.default - lo) / step)
-        snapped = lo + k * step
+        # 和运行期同一个原点（见 :meth:`NumberField._grid_base`）：有 range 用它
+        # 的 lo，只有 step 时以 default 自己为基准 —— 于是「只给 step」的声明
+        # 永远对得上网格，不需要开发者先算一遍。
+        base = self._grid_base(lo)
+        k = round((self.default - base) / step)
+        snapped = base + k * step
         if abs(snapped - self.default) > 1e-9 * max(1.0, abs(self.default)):
+            anchor = f"range={lo_hi} / " if lo_hi is not None else ""
             raise ValueError(
-                f"default={self.default} 不在 range={lo_hi} / step={step} 的网格上："
-                f"滑块只能停在 {lo} + N*{step}，最近的是 {snapped}。"
-                f"写一个滑块表达不了的值，界面和配置就会各显示各的。"
+                f"default={self.default} 不在 {anchor}step={step} 的网格上："
+                f"它只能停在 {base} + N*{step}，最近的是 {snapped}。"
+                f"写一个网格表达不了的值，界面和配置就会各显示各的。"
             )
 
     def _check_default_kind(self) -> None:
@@ -469,28 +396,48 @@ class NumberField(ConfigField[T]):
     def rules(self, meta: dict | None = None) -> tuple:
         """类型 → 区间 → 网格，三条都**修得了**，所以策略是 :attr:`Policy.REPAIR`。
 
-        顺序不能换：网格判据假定值已经在区间内了（``hi`` 本身不在格上时，
-        先对格会跑到区间外面去）。
+        后两条是**各自独立**的：``range`` 给了才夹，``step`` 给了才对齐；两个
+        都没给就只剩类型那一条（任意数）。顺序仍然固定 —— 网格判据假定值已经
+        在区间内了（``hi`` 本身不在格上时，先对格会跑到区间外面去）。
 
         Args:
             meta: 动态槽的当前值（``{"range": (0, 200), "step": 0.5}``）。
 
         Returns:
-            三条判据。
+            一到三条判据。
         """
-        lo, hi = _as_range(_live_slot(self, "range", meta))
+        raw_range = _live_slot(self, "range", meta)
         step = _live_slot(self, "step", meta)
-        _check_step(step)
-        return (
-            IsNumber(error=TypeError),
-            InRange(lo, hi),
-            _OnGrid(lo, step),
-        )
+        checks = [IsNumber(error=TypeError)]
+        lo = hi = None
+        if raw_range is not None:
+            lo, hi = _as_range(raw_range)
+            checks.append(InRange(lo, hi))
+        if step is not None:
+            _check_step(step)
+            checks.append(_OnGrid(self._grid_base(lo), step))
+        return tuple(checks)
+
+    def _grid_base(self, lo: Any) -> Any:
+        """网格的起点。
+
+        两个槽位都给时用 ``range`` 的 ``lo`` —— 和界面（``SliderEntry`` 的
+        ``_min``、``SpinEntry`` 的 ``_min``）算位置用的是同一个原点，声明期与
+        运行期不会各算各的。只有 ``step`` 时以 ``default`` 为基准：那是这个键
+        「已知落在格上」的唯一一个点。
+        """
+        if lo is not None:
+            return lo
+        return 0 if self.default is None else self.default
 
     def coerce(self, value: Any, meta: dict | None = None) -> Any:
-        """跑判据（夹紧 / 对齐）+ 按 ``step`` 的小数位归一。
+        """跑判据（夹紧 / 对齐）+ 有 ``step`` 时按它的小数位归一。
 
         ``None`` 原样放行 —— 它是「没设」，不是「越界」。
+
+        没有 ``step`` 就**不管精度**：``float`` 本身就是不限制的，要限制就写
+        ``step=0.00001``（在浮点里 ``step`` 同时代表精度和步长）。没有 ``range``
+        自然也就不夹紧。
 
         Args:
             value: 要写入的值。
@@ -506,10 +453,13 @@ class NumberField(ConfigField[T]):
         """
         if value is None:
             return value
-        lo, hi = _as_range(_live_slot(self, "range", meta))
+        raw_range = _live_slot(self, "range", meta)
         step = _live_slot(self, "step", meta)
         value = super().coerce(value, meta)
 
+        lo = hi = None
+        if raw_range is not None:
+            lo, hi = _as_range(raw_range)
         float_mode = isinstance(step, float) or isinstance(value, float) \
             or isinstance(lo, float) or isinstance(hi, float)
         if float_mode:
@@ -524,7 +474,8 @@ class NumberField(ConfigField[T]):
 class IntField(NumberField[int | None]):
     """整数配置项：值一定是 ``int``。
 
-    ``step`` 必须是整数（不能是 ``0.5``），否则滑块会停在整数之间。
+    给了 ``step`` 的话必须是整数（不能是 ``0.5``），否则滑块会停在整数之间；
+    不给就只是「任意整数」，既不夹紧也不对齐。
 
     Args:
         default / title / desc / range / step / unit: 见 :class:`NumberField`。
@@ -533,22 +484,24 @@ class IntField(NumberField[int | None]):
         ::
 
             height = IntField(default=500, range=(0, 1080), step=1, unit="px")
+            even   = IntField(default=0, step=2)        # 只能落在 default + N*2 = 偶数
+            age    = IntField(default=18)               # 任意整数，只查类型
             cfg.height.get()        # -> int
     """
 
     def __post_init__(self):
-        """先跑基类的形状检查，再要求 ``step`` 和 ``default`` 都是整数。
+        """先跑基类的形状检查，再要求 ``step``（**给了的话**）和 ``default`` 是整数。
 
-        ``step`` 写成 Field（动态）时不查 —— 运行时那个值才决定它是 int 还是
-        float，声明期无从判断。
+        ``step=None`` 是合法的（不对齐网格）；写成 Field（动态）时也不查 ——
+        运行时那个值才决定它是 int 还是 float，声明期无从判断。
         """
         super().__post_init__()
-        if not isinstance(self.step, ConfigField) and not (
+        if self.step is not None and not isinstance(self.step, ConfigField) and not (
             isinstance(self.step, int) and not isinstance(self.step, bool)
         ):
             raise ValueError(
                 f"IntField 的 step 必须是整数，实际是 {self.step!r}。"
-                f"要小数步进请改用 FloatField。"
+                f"要小数步进请改用 FloatField；不缺网格就直接不写 step。"
             )
         self._check_default_kind()
 
@@ -562,6 +515,16 @@ class IntField(NumberField[int | None]):
                 f"{type(self.default).__name__}：{self.default!r}。"
                 f"要小数请改用 FloatField。"
             )
+
+    def coerce(self, value: Any, meta: dict | None = None) -> Any:
+        """规整完再**收口成 ``int``** —— 本类承诺的就是「值一定是整数」。
+
+        没有 ``step`` 时基类不再对网格，小数会原样留下来；而 ``IntField`` 的
+        类型注解是 ``int | None``，留下 ``3.7`` 就是自相矛盾。所以这里统一截断
+        一次（有 ``step`` 时基类已经吸附过，截断是无损的）。
+        """
+        value = super().coerce(value, meta)
+        return None if value is None else int(value)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1115,101 +1078,72 @@ class GradientField(ListField[dict | None]):
 
 
 @dataclass(frozen=True, kw_only=True)
-class RangeEndField(ConfigField[dict | None]):
-    """区间**某一端**的描述 —— :class:`RangeField` 的 ``low`` / ``high`` 用它。
-
-    值是**一个 dict**，四个键各自管一件事：
-
-    ===========  ==========================================================
-    键           含义
-    ===========  ==========================================================
-    ``label``    这一端在界面上叫什么（空串 = 用默认的「最低」/「最高」）
-    ``desc``     这一端单独的一句话说明
-    ``step``     这一端自己的步进；``None`` = 跟整个区间一起按值类型推
-    ``unit``     这一端数值的单位文本（只进提示，不进数字框）
-    ===========  ==========================================================
-
-    为什么是 dict 而不是又开四个槽位：这四项是**同一个东西的四个侧面**，
-    它们要一起变（换一端的口径 = 一次换完），而且这个值是 ``RangeField``
-    里的一个槽位 —— 槽位里再放一层 Field 只会让人问"这层怎么读"。
-    ``coerce`` 会把缺失的键补齐，所以写一半是合法的::
-
-        low={"label": "下限"}       # desc / step / unit 自动补
-
-    它也可以是**动态元数据**：``low=RangeEndField(default={...})`` 时自动
-    多出一个配置键 ``<区间键>_low_dynamic_meta``，改它等于换这一端的叫法。
-
-    Args:
-        default: 端点描述（dict）；``None`` = 全部用默认值。
-        title: 这个 Field 自己的标题（一般不写，端点没有独立标题）。
-        desc: 这个 Field 自己的说明（同上）。
-    """
-
-    policy = Policy.REPAIR
-
-    def __post_init__(self):
-        """先跑基类的槽位检查，再把 ``default`` 补齐成四键。
-
-        生成的配置键取的是子 Field 的 ``default``（见
-        ``config_dot._expand_field_meta``），所以它必须已经是消费侧能直接读的
-        形状 —— 不然 ``cfg.<区间键>_low_dynamic_meta.get()`` 会给出一个只有
-        一半键的 dict。
-        """
-        super().__post_init__()
-        object.__setattr__(self, "default", range_end(self.default))
-
-    def rules(self, meta: dict | None = None) -> tuple:
-        """一条判据：是不是端点描述的形状。``fix`` = 补齐缺的键。"""
-        return (_END_BUNDLE,)
-
-    def coerce(self, value: dict | None, meta: dict | None = None) -> dict:
-        """跑判据（缺键补齐 / 多余键报错）+ 归一成四键 dict。
-
-        Args:
-            value: 端点描述（可能只写了部分键）。
-            meta: 动态槽的当前值（本类没有动态槽，忽略）。
-
-        Returns:
-            补齐后的 dict。
-
-        Raises:
-            ValueError: 键名不认识，或某一项类型不对（``step`` 非正数等）。
-            多余的键**不修** —— "拼错的键"和"少写的键"是两回事，前者要人改。
-        """
-        value = super().coerce(value, meta)
-        return range_end(value)
-
-
-@dataclass(frozen=True, kw_only=True)
 class RangeField(ConfigField[list]):
-    """``[min, max]`` 区间 —— 槽位 ``NumberField.range`` 的动态版本。
+    """``[min, max]`` 区间 —— **两个数的 NumberField**。
 
-    它只在那个位置上用得上：:class:`NumberField` 的 ``range`` 写成
-    ``RangeField(default=(0, 100))`` 时，区间就变成运行时可改的配置项
-    （``cfg.<键名>_range_dynamic_meta``，``cfg.<键名>.field.range`` 指向它）。
-    **不要拿它当普通配置项的值类型** —— 想存一个区间当数据请用
-    :class:`ListField`，那个没有 ``min <= max`` 的约束。
+    它是一个**普通的一等字段**，和 :class:`NumberField` 平级：既能当配置项的
+    值类型直接声明（``demo_range = RangeField(default=(20, 80), step=1)``），
+    也能当 :class:`NumberField` 的 ``range`` 槽（那时区间变成运行时可改的配置项，
+    ``cfg.<键名>_range_dynamic_meta``，``cfg.<键名>.field.range`` 指向它）。
+
+    槽位和 :class:`NumberField` **一一对应** —— 那边有的这里都有，只是它管着
+    **两个数**：
+
+    ==================  ============================  ========================
+    ``NumberField``     本类                          管什么
+    ==================  ============================  ========================
+    ``default``         ``default``                  一个数 ↔ 一对数
+    ``range``           ``low_bounds`` / ``high_bounds``  每一端各自允许落在哪
+    ``step``            ``step``                     网格与小数位
+    ``unit``            ``unit``                     单位文本（进提示，不进数字框）
+    ==================  ============================  ========================
+
+    **只有 ``range`` 拆开了**：两个柄各自有一个定义域（上限那一端不该允许拖到
+    负值，下限那一端也不该能超过某个上限），这是本类唯一「分开设置」的槽位。
+    其余仍是各一份。
+
+    比值多出来的只有 ``low_label`` / ``high_label``（只有"叫什么"是每端各一个）
+    和 ``follow``（两端撞在一起时谁让路）。
 
     ``default`` 收 ``tuple`` 也收 ``list``，但存下来统一是 **list** ——
     配置值只支持 JSON 能表达的类型，tuple 落盘回来就变成 list，形状必须一开始
     就一致。消费侧一律 ``lo, hi = value`` 拆，两种都能拆。
 
+    **``default`` / ``step`` / ``low_bounds`` / ``high_bounds`` 都是可选的**，
+    和 :class:`NumberField` 的 ``default`` / ``step`` / ``range`` 同一个口径：
+    ``None`` = 这一项没给，既不验也不夹。「画双柄滑块要能算出位置」是消费组件
+    的需求 —— ``RangeItem`` 拿不到行程会当场 ``ValueError``。
+
     Args:
-        default: 初始区间，``(min, max)`` 两个数且 ``min <= max``。
+        default: 初始区间，``(min, max)`` 两个数且 ``min <= max``。``None`` = 没给。
         title: 行标题。
         desc: 补充说明。
-        bounds: 这个区间允许落在的大区间。``None`` = 不声明。
-        low / high: 两端的描述（``label`` / ``desc`` / ``step`` / ``unit``）。
+        low_bounds / high_bounds: 两端**各自**允许落在的区间（= 每端的 ``range``）。
+            ``None`` = 那一端不设限。
+        step: 正数步进，同时决定显示几位小数。``None`` = 不对齐网格，
+            界面按值的类型推（全整数 → 1，含小数 → 0.01）。
+        unit: 单位文本（如 ``"%"``）。
+        low_label / high_label: 两端在界面上的叫法。空串 = 用默认的「最低」/「最高」。
         follow: 两个端互相越界时怎么办。
 
     Raises:
-        ValueError: ``default`` 不是二元组、元素不是数、或 ``min > max``
-            （和普通 ``range=`` 用同一条判据，见 ``_as_range``），
+        ValueError: ``default`` 给了但不是二元组、元素不是数、``min > max``
+            （和普通 ``range=`` 用同一条判据，见 ``_as_range``），``step`` 不是
+            正数，``default`` 越出某一端的定义域或对不上 ``step`` 网格，
             或运行时 ``.set()`` 给的新区间形状不对。
 
     Examples:
         ::
 
+            # 一等的用法：这个键本身就是一对数
+            demo_range = RangeField(
+                default=(20, 80),
+                low_bounds=(0, 90), high_bounds=(10, 100),
+                step=1, unit="%",
+                title="区间配置", low_label="下限", high_label="上限",
+            )
+
+            # 当 NumberField 的 range 槽：区间成了元数据
             volume = IntField(
                 default=50,
                 range=RangeField(default=(0, 100)),
@@ -1218,33 +1152,42 @@ class RangeField(ConfigField[list]):
             cfg.volume.field.range.set((0, 200))     # 滑块范围跟着变
     """
 
-    #: 初始区间。声明处**收 tuple 也收 list**，存下来统一是 list。
+    #: 初始区间。声明处**收 tuple 也收 list**，存下来统一是 list。``None`` = 没给。
     #:
     #: 这里重声明一遍只是为了注解：父类写的是 ``T | None``（对
     #: :class:`ConfigField` 来说 ``T`` 就是 ``list``），而本类明确接受
     #: ``(0, 100)`` 这种 tuple —— 不重声明的话，文档主推的写法会被检查器标黄。
     default: EncSlot[tuple | list | None] = enc_slot(None, check=_RANGE_INTERVAL)
 
-    #: **可动范围**：这个区间本身允许落在哪个大区间里。
+    #: **低端允许落在哪个区间** —— 相当于 :attr:`NumberField.range`，只是只
+    #: 管着 ``default[0]`` 这一个数。``None`` = 那一端不设限。
     #:
-    #: 只给「要拿两个柄分别调上下限」的界面用（:class:`~xiaoe_ui.RangeItem`）
-    #: —— 两个柄共用这一个定义域。``None`` = 不声明，界面拿不到定义域会当场
-    #: 报错（不猜一个"大概的范围"）。
-    bounds: MetaSlot[tuple | list | None] = meta_slot(
+    #: 这是本类**唯一分开写**的槽位：两个柄各自有一个定义域（上限不可能允许
+    #: 拖到负值、下限也不该能超过某个上限），所以两端各一个。想让它运行时可改，
+    #: 就再套一层 ``RangeField(default=(...))``。
+    low_bounds: MetaSlot[tuple | list | None] = meta_slot(
         None, check=_RANGE_INTERVAL)
 
-    #: **低端的描述**：``{"label": "最低", "desc": "…", "step": 1, "unit": "%"}``。
-    #:
-    #: 只写和另一端不一样的那几项即可，其余按 :data:`_END_DEFAULTS` 补。空串
-    #: ``label`` = 用界面默认的叫法。``None`` = 两项都不写，全用默认。
-    #:
-    #: 它是一个 dict 而不是又开四个槽位：这四项是同一个东西的四个侧面。
-    #: 想让它可运行时改，写 ``low=RangeEndField(default={"label": "下限"})``
-    #: 即可 —— 元数据槽照常支持。
-    low: MetaSlot[dict | None] = meta_slot(None, check=_END_BUNDLE)
+    #: **高端允许落在哪个区间**。形状与 :attr:`low_bounds` 完全一致，管
+    #: ``default[1]``。
+    high_bounds: MetaSlot[tuple | list | None] = meta_slot(
+        None, check=_RANGE_INTERVAL)
 
-    #: **高端的描述**。形状与 :attr:`low` 完全一致。
-    high: MetaSlot[dict | None] = meta_slot(None, check=_END_BUNDLE)
+    #: 步进 —— 和 :attr:`NumberField.step` **同一个槽、同一条判据**
+    #: （``IsStepShape``），只是这里一份管两个数。
+    #:
+    #: 两个柄落在同一个网格（``lo + N*step``）上，所以只有一份。
+    #: ``None`` = 没声明，不对齐网格，界面按值的类型推（全整数 → 1，含小数 → 0.01）。
+    step: MetaSlot[float | int | None] = meta_slot(None, check=IsStepShape())
+
+    #: 单位文本 —— 和 :attr:`NumberField.unit` 同一个意思。只进提示，不进数字框。
+    unit: MetaSlot[str] = ""
+
+    #: **低端在界面上叫什么**。空串 = 用界面默认的叫法（「最低」）。
+    low_label: MetaSlot[str] = ""
+
+    #: **高端在界面上叫什么**。形状与 :attr:`low_label` 完全一致。
+    high_label: MetaSlot[str] = ""
 
     #: **两端撞在一起时谁让路**。
     #:
@@ -1253,36 +1196,71 @@ class RangeField(ConfigField[list]):
     follow: MetaSlot[bool] = False
 
     def __post_init__(self):
-        """先跑基类，再验「必须给 default」并规范化成 list。
+        """先跑基类，再规范化成 list，最后验交叉约束。
 
         形状（是不是 (min, max)）已由 ``check=_RANGE_INTERVAL`` 验完 ——
-        声明期和运行期是**同一条判据**。这里补的是两件基类管不了的事：
-        「必须给」（它是 ``None`` 也算"形状对"），以及 tuple → list。
+        声明期和运行期是**同一条判据**，而且它明写 ``None`` 放行。所以这里
+        只管两件事：tuple → list，以及两条交叉约束（``default`` 的两端各落在
+        自己的定义域里、对得上 ``step`` 网格）。两条都**只在相关槽位给了静态
+        值时才验** —— 没 ``default`` 就没有可验的对象，运行时才知道的约束留给
+        ``coerce``。
+
+        和 :class:`NumberField` 一样：**声明不等欠控件什么**，``default=None``
+        是合法的（那是「没给」）。
         """
         super().__post_init__()
         if self.default is None:
-            raise ValueError(
-                "RangeField 必须给 default：区间没有「随便一个」默认值，"
-                "它同时也是 reset 的目标。写 RangeField(default=(0, 100))。"
-            )
+            return
         # 规范化成 list：tuple 落盘回来会变成 list，形状必须一开始就一致。
         object.__setattr__(self, "default", list(_as_range(self.default)))
-        if isinstance(self.bounds, ConfigField):
-            # bounds 自己也是动态的（「元数据的元数据的元数据」）—— 此刻手里
-            # 是那个子 Field，不是值；跨槽位校对要等运行时 ``coerce``。
-            return
-        if self.bounds is None:
-            return
-        object.__setattr__(self, "bounds", list(_as_range(self.bounds)))
-        # 跨槽位约束：默认区间必须落在可动范围里，否则滑块一建出来就有一端
-        # 顶在界外 —— 声明处写死的东西没有「运行时再修」的余地。
-        b_lo, b_hi = self.bounds
-        lo, hi = self.default
-        if lo < b_lo or hi > b_hi:
+
+        dynamic = {name for name in _slot_names_of(type(self))
+                   if isinstance(getattr(self, name), ConfigField)}
+        if "step" not in dynamic and self.step is not None:
+            _check_step(self.step)
+
+        # 两个定义域各自独立：低端只看 low_bounds、高端只看 high_bounds。
+        for slot, end, name in (("low_bounds", 0, "下限"),
+                                ("high_bounds", 1, "上限")):
+            if slot in dynamic:
+                continue
+            bounds = getattr(self, slot)
+            if bounds is None:
+                continue
+            object.__setattr__(self, slot, list(_as_range(bounds)))
+            b_lo, b_hi = bounds
+            value = self.default[end]
+            if value < b_lo or value > b_hi:
+                raise ValueError(
+                    f"RangeField 的 default {name}={value} 超出了 "
+                    f"{slot}={tuple(bounds)}。这个区间允许落在哪由 {slot} 说了算，"
+                    f"默认值必须在它里面。改 default，或者把 {slot} 放宽。"
+                )
+            if "step" not in dynamic and self.step is not None:
+                self._check_default_on_grid(value, b_lo, self.step, name)
+
+    def _check_default_on_grid(self, value, grid, step, name: str) -> None:
+        """``default`` 的那一端必须对到 ``grid + N*step`` 上。
+
+        写一个滑块表达不了的值，界面和配置就会各显示各的 —— 这条和
+        :class:`NumberField` 的同一约束是一回事。
+
+        Args:
+            value: 那一端的值。
+            grid: 网格起点（那一端 ``bounds`` 的左端）。
+            step: 步进。
+            name: 「下限」/「上限」，只用在报错文案里。
+
+        Raises:
+            ValueError: 落在网格外。
+        """
+        snapped = grid + round((value - grid) / step) * step
+        if abs(snapped - value) > 1e-9 * max(1.0, abs(value)):
             raise ValueError(
-                f"RangeField 的 default={tuple(self.default)} 超出了 "
-                f"bounds={tuple(self.bounds)}。bounds 是这个区间允许落在的大区间，"
-                f"默认值必须在它里面。改 default，或者把 bounds 放宽。"
+                f"RangeField 的 default {name}={value} 不在 "
+                f"bounds 起点 {grid} / step={step} 的网格上："
+                f"这个柄只能停在 {grid} + N*{step}，最近的是 {snapped}。"
+                f"写一个滑块表达不了的值，界面和配置就会各显示各的。"
             )
 
     policy = Policy.RAISE
@@ -1290,35 +1268,61 @@ class RangeField(ConfigField[list]):
     def rules(self, meta: dict | None = None) -> tuple:
         """一条判据：是不是 ``(min, max)``。
 
-        策略是 :attr:`Policy.RAISE`，**故意不修** —— 区间是元数据，不是数据，
-        「``(300, 200)`` 该变成什么」没有合理答案（夹到哪一端都不对）。
-        声明期和运行期是同一条判据，同一个文案。
+        **形状**这一条是 :attr:`Policy.RAISE`，故意不修 —— 「``(300, 200)``
+        该变成什么」没有合理答案（夹到哪一端都不对）。越界和网格那两条是
+        **修得了**的，它们在 :meth:`coerce` 里按 :class:`NumberField` 同样的
+        顺序（先夹进各自的定义域、再对网格）逐个元素做。
         """
         return (_RANGE_INTERVAL,)
 
     def coerce(self, value: Any, meta: dict | None = None) -> Any:
-        """运行时写进来的新区间：验形状 + 转成 list（声明了 bounds 还要验在内）。
+        """运行时写进来的新区间：验形状，再按 ``NumberField`` 的规矩规整。
+
+        两端各按**自己的**定义域规整（``low_bounds`` 管下限、``high_bounds``
+        管上限），和 ``NumberField`` 收到自己的 ``range`` 时一样。
+
+        ``None`` 原样放行 —— 它是「没设」，不是「越界」。
 
         Args:
             value: 要写入的区间（``(lo, hi)`` 或 ``[lo, hi]``）。
-            meta: 动态槽的当前值（``bounds`` 自己不动态时没用）。
+            meta: 动态槽的当前值（``{"low_bounds": ..., "high_bounds": ..., "step": ...}``）。
 
         Returns:
             规范化后的 ``list``。
 
         Raises:
-            ValueError: 不是两个数、``min > max``，或者落在 ``bounds`` 外面。
+            ValueError: 不是两个数、或 ``min > max``（形状不对，不修）。
         """
+        if value is None:
+            return value
         super().coerce(value, meta)
+        step = _live_slot(self, "step", meta)
         lo, hi = _as_range(value)
-        bounds = _live_slot(self, "bounds", meta)
-        if bounds is not None:
+        # 顺序和 NumberField 一样：先夹进各自的定义域，再对网格 —— 反过来的话
+        # 那一端本身不在格上时会先被对到域外面去。
+        grids = [lo, hi]
+        for end, slot in ((0, "low_bounds"), (1, "high_bounds")):
+            bounds = _live_slot(self, slot, meta)
+            if bounds is None:
+                continue
             b_lo, b_hi = _as_range(bounds)
-            if lo < b_lo or hi > b_hi:
-                raise ValueError(
-                    f"区间 {list(_as_range(value))} 超出了 bounds="
-                    f"{list(_as_range(bounds))}：bounds 是这个区间允许落在的大区间，"
-                    f"写入的新区间必须在它里面。"
-                )
-        return list(_as_range(value))
+            grids[end] = min(max(grids[end], b_lo), b_hi)
+        lo, hi = grids
+        if step is not None:
+            _check_step(step)
+            for end, slot in ((0, "low_bounds"), (1, "high_bounds")):
+                bounds = _live_slot(self, slot, meta)
+                grid = _as_range(bounds)[0] if bounds is not None else \
+                    (grids[0] if end == 1 else grids[0])
+                grids[end] = grid + round(
+                    (grids[end] - grid) / step) * step
+            lo, hi = grids
+        is_float = isinstance(step, float) or isinstance(lo, float) \
+            or isinstance(hi, float)
+        if is_float:
+            decimals = _decimals_of(step)
+            if decimals is not None:
+                return [round(float(lo), decimals), round(float(hi), decimals)]
+            return [float(lo), float(hi)]
+        return [int(lo), int(hi)]
 

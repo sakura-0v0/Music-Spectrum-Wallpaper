@@ -59,8 +59,12 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
     ):
         """行为层初始化（子类的 ``__init__`` 记得调它）。
 
+        这里**不挑**默认值表 —— 只把调用方给的东西存下来，挑由子类在读完数据之后
+        调 :meth:`_resolve_default_config` 做（文件版要先读盘，回调也要看到那份）。
+
         Args:
-            default_config: 静态默认值（reset 的目标）。
+            default_config: 调用方给的静态默认值（给了就是整份，见
+                :meth:`_resolve_default_config`）。
             default_config_callback: 动态默认值回调，参数是当前配置；
                 ``reset`` 时总会调用它。
         """
@@ -75,8 +79,15 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
         #: free-threading 构建（``Py_GIL_DISABLED=1``）下也用它：那时没有 GIL 帮忙
         #: 串行化，凡是"迭代 + 可能被别的线程改"的地方都必须显式持锁。
         self.config_lock = threading.RLock()
-        #: 默认值（reset 的目标）。深拷贝：类声明 / 调用方传进来的对象不与本实例共享
+        #: 默认值（reset 的目标）。深拷贝：类声明 / 调用方传进来的对象不与本实例共享。
+        #:
+        #: 构造时这里是"调用方给的那份"，还没经过 :meth:`_resolve_default_config` 挑选；
+        #: 子类读完数据之后会把它换成最终的那一份。
         self.default_config: dict = copy.deepcopy(default_config or {})
+        #: 调用方显式传了 ``default_config`` 吗 —— 决定层叠规则取哪一层。
+        #: 不能用 ``default_config is not None`` 现推：空 dict ``{}`` 也算"传了"，
+        #: 而且子类读完盘之后手里只剩 ``self.default_config`` 了。
+        self._default_config_given: bool = default_config is not None
         #: 动态默认值回调（优先于上面的静态默认值）
         self.default_config_callback: Callable | None = default_config_callback
         #: 当前值
@@ -108,6 +119,49 @@ class ConfigBase(ConfigDeclareMixin, ConfigApi):
         基类读线程局部变量，供 `ConfigInMainProcessPipe` 在收消息时设置。
         """
         return getattr(self._origin, "value", None)
+
+    # ══════════════════════════════════════════════════════════
+    # 默认值：层叠规则
+    # ══════════════════════════════════════════════════════════
+
+    def _resolve_default_config(self, init_use_callback: bool = True) -> dict:
+        """挑出这一刻生效的那份默认值（``reset`` 的目标），并装回本实例。
+
+        这是三个后端**唯一**的默认值来源，规则也只有一条 —— **最高可用层独占**：
+
+        ==============================  ==================================
+        调用方给了什么                    用哪份
+        ==============================  ==================================
+        回调 + ``init_use_callback=True``  回调的返回值
+        ``default_config``（含空 dict）    传进来那份
+        都没有                            类声明的 ``DEFAULTS``
+        ==============================  ==================================
+
+        这是**独占**，不是叠加：选了回调就不再并 ``default_config``，选了
+        ``default_config`` 就不再并 ``DEFAULTS``。**想要合并请自己合**
+        （``{**Keys.DEFAULTS, **你的}``），别指望这里有隐藏的层叠。
+
+        三个后端的差别只有"什么时候调"：文件版读完盘之后调（回调要看到磁盘上
+        的真实配置），内存版构造时调，子进程那版不调（它的默认值由主进程广播
+        下来，见 ``ConfigInChildProcessPipe``）。
+
+        Args:
+            init_use_callback: 这次是否允许用回调。``False`` 时这一层直接跳过，
+            退到下一层去（供 ``Config(init_use_callback=False)`` 使用）。
+
+        Returns:
+            选中的那份默认值（深拷贝，与本实例、与类声明都不共享）。
+        """
+        if self.default_config_callback and init_use_callback:
+            chosen = self.default_config_callback(self.config)
+        elif self._default_config_given:
+            chosen = self.default_config
+        else:
+            # 深拷贝：类声明里的 list / dict 不能被实例共享，否则一个实例的
+            # 改动会串到同类其它实例（甚至改掉类属性本身）
+            chosen = type(self).DEFAULTS or {}
+        self.default_config = copy.deepcopy(chosen)
+        return self.default_config
 
     # ══════════════════════════════════════════════════════════
     # 存储原语（子类实现）

@@ -25,6 +25,8 @@ from xiaoe_config_manager import (
     ConfigMemory,
     ConfigValue,
     DATA_TYPES,
+    IntField,
+    TextField,
     default,
 )
 from xiaoe_config_manager.config_types import ConfigDict
@@ -655,3 +657,126 @@ class TestTwoChildrenEndToEnd:
         assert hits_b == [("speed", 99)], hits_b
 
         assert value_a == 99 and value_b == 99
+
+
+# ===========================================================================
+# 六、默认值层叠：三选一，选中的那一份独占（三个后端同一条规则）
+# ===========================================================================
+
+class LayeredKeys(ConfigKeysBase):
+    """两个键，用来验证"哪些键进来了"。"""
+    a = IntField(default=1, range=(0, 10), step=1)
+    b = TextField(default="B")
+
+
+class LayeredFile(Config, LayeredKeys):
+    ...
+
+
+class LayeredMemory(ConfigMemory, LayeredKeys):
+    ...
+
+
+def _all(cfg):
+    return cfg.get("all")
+
+
+class TestDefaultConfigLayering:
+
+    def test_nothing_given_uses_declared_defaults(self, tmp_path):
+        """① 都没给 → 类声明的 ``DEFAULTS``。"""
+        assert _all(LayeredFile(str(tmp_path / "f"))).keys() == {"a", "b"}
+        assert _all(LayeredMemory()).keys() == {"a", "b"}
+        assert LayeredFile(str(tmp_path / "g")).get("a") == 1
+        assert LayeredMemory().get("b") == "B"
+
+    def test_dict_is_whole_and_excludes_defaults(self, tmp_path):
+        """② 给了 dict（含空 dict）→ 就是整份，声明里的键整份不参与。"""
+        f = LayeredFile(str(tmp_path / "f"), default_config={"a": 5})
+        m = LayeredMemory({"a": 5})
+        assert _all(f) == {"a": 5}
+        assert _all(m) == {"a": 5}
+        for cfg in (f, m):
+            with pytest.raises(KeyError):
+                cfg.get("b")
+
+    def test_empty_dict_counts_as_given(self, tmp_path):
+        """空 dict 也算"给了" —— 它是一份空配置，不是"退回声明默认值"。"""
+        assert _all(LayeredMemory({})) == {}
+        with pytest.raises(KeyError):
+            LayeredMemory({}).get("a")
+
+    def test_callback_wins_and_excludes_both(self, tmp_path):
+        """① 给了 callback → 用它，``default_config`` 与 ``DEFAULTS`` 都不参与。"""
+        f = LayeredFile(
+            str(tmp_path / "f"),
+            default_config={"b": "DICT"},
+            default_config_callback=lambda current: {"a": 3},
+        )
+        assert _all(f) == {"a": 3}
+        assert f.get("a") == 3
+
+    def test_init_use_callback_false_falls_back(self, tmp_path):
+        """``init_use_callback=False`` 只是跳过 callback 层，退到下一层。"""
+        f = LayeredFile(
+            str(tmp_path / "f"),
+            default_config={"a": 5},
+            default_config_callback=lambda current: {"a": 9},
+            init_use_callback=False,
+        )
+        assert _all(f) == {"a": 5}
+
+        g = LayeredFile(
+            str(tmp_path / "g"),
+            default_config_callback=lambda current: {"a": 9},
+            init_use_callback=False,
+        )
+        assert _all(g) == {"a": 1, "b": "B"}
+
+    def test_memory_and_file_agree(self, tmp_path):
+        """同一条规则：换后端不改变"配置里有哪些键"。"""
+        cases = [
+            {},
+            {"a": 5},
+            {"a": 5, "b": "X"},
+        ]
+        for given in cases:
+            f = LayeredFile(str(tmp_path / f"f{len(given)}"), default_config=given or None)
+            m = LayeredMemory(given or None)
+            assert _all(f) == _all(m), f"given={given} 两个后端不一致"
+
+    def test_reset_goes_to_the_chosen_layer(self, tmp_path):
+        """``reset`` 的目标就是挑中的那一份，不是 ``DEFAULTS``。"""
+        f = LayeredFile(str(tmp_path / "f"), default_config={"a": 7})
+        m = LayeredMemory({"a": 7})
+        for cfg in (f, m):
+            cfg.set("a", 3)
+            cfg.reset("all")
+            assert _all(cfg) == {"a": 7}
+
+    def test_merge_is_explicit(self, tmp_path):
+        """要叠加就自己合 —— 没有隐式合并。"""
+        f = LayeredFile(
+            str(tmp_path / "f"),
+            default_config={**LayeredKeys.DEFAULTS, "a": 7},
+        )
+        m = LayeredMemory({**LayeredKeys.DEFAULTS, "a": 7})
+        for cfg in (f, m):
+            assert _all(cfg) == {"a": 7, "b": "B"}
+            assert cfg.get("b") == "B"
+
+    def test_reset_re_runs_the_callback(self, tmp_path):
+        """``reset`` 总会重新调 callback（``init_use_callback`` 管不到这里）。"""
+        calls = []
+
+        def dynamic(current):
+            calls.append(current)
+            return {"a": len(calls), "b": "CB"}
+
+        f = LayeredFile(str(tmp_path / "f"),
+                        default_config_callback=dynamic,
+                        init_use_callback=True)
+        assert _all(f) == {"a": 1, "b": "CB"}
+        f.reset("all")
+        assert _all(f) == {"a": 2, "b": "CB"}
+        assert len(calls) == 2

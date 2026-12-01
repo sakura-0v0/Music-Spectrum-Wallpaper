@@ -303,8 +303,11 @@ def check_declared_slots(field: "ConfigField") -> None:
         if dynamic and isinstance(value, ConfigField):
             continue
         if value is None and allow_none:
-            pass
-        elif allowed and not isinstance(value, allowed):
+            # ``None`` 是「这一项没给」，不是「给了一个坏值」—— 它连 ``check``
+            # 都该跳过。注解写了 ``| None`` 的槽位（``range`` / ``step`` 这类
+            # 可选元数据）靠的就是这一支。
+            continue
+        if allowed and not isinstance(value, allowed):
             names = " / ".join(t.__name__ for t in allowed)
             raise ValueError(
                 f"{name} 的类型是 {names}"

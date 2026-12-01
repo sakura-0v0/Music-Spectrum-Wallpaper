@@ -39,7 +39,14 @@ class ConfigMemory(ConfigBase):
 
         mem = AppMemory()
 
-    和文件版的语义**完全一致**（没有任何"内存版例外"）：
+    和文件版**完全一致**（含默认值的层叠规则，见
+    :meth:`ConfigBase._resolve_default_config`）：
+
+    * 给了 dict（**空 dict 也算给了**）就用这一份，声明里的默认值整份不参与；
+      要合并请自己合 ``{**Keys.DEFAULTS, **你的}``；
+    * 不给就用 ``type(self).DEFAULTS``，和 ``Config(路径)`` 退回声明默认值是同一条规则。
+
+    其余对外语义也一致（没有任何"内存版例外"）：
 
     * ``get(缺键)`` 抛 ``KeyError`` —— 与文件版一样，缺 key 就该报错；
     * ``set`` / ``reset`` / ``on`` / ``off`` / ``value_changed`` / ``off_value_changed``
@@ -57,18 +64,17 @@ class ConfigMemory(ConfigBase):
         """建一份内存配置。
 
         Args:
-            default_config: 初始值，**盖在**类声明的默认值上面；同时也是 reset 的目标。
-                不传就直接用 ``type(self).DEFAULTS``（与文件版
-                ``Config(路径)`` 退回声明默认值是同一个规则）。
+            default_config: 初始值，同时也是 reset 的目标。给了就是**整份**默认值
+                （不会和类声明的默认值合并）；不传才用 ``type(self).DEFAULTS``。
         """
-        merged = {**(type(self).DEFAULTS or {}), **(default_config or {})}
-        super().__init__(default_config=merged)
+        super().__init__(default_config=default_config)
         #: 没有文件（保留这个名字是为了和 Config 对称，也方便调试时一眼看出）
         self.fname = None
-        # 深拷贝：类声明的默认值、调用方传进来的 default_config 都不能与该实例共享嵌套对象
-        self.config = copy.deepcopy(merged)
-        # 与文件版同一条规则：构造完就规整一次。内存版没有磁盘，所以
-        # 「加载」等价于「调用方给的初始值」。不落盘，所以不用管返回值。
+        # 内存版没有盘要读，"加载"就是调用方给的初始值 —— 先按层叠规则挑默认值，
+        # 再把当前值设成它，最后规整一次（和文件版读完盘之后的顺序一致）。
+        self._resolve_default_config()
+        self.config = copy.deepcopy(self.default_config)
+        # 与文件版同一条规则：构造完就规整一次。不落盘，所以不用管返回值。
         coerce_all(self)
 
     # ══════════════════════════════════════════════════════════

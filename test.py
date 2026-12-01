@@ -788,10 +788,19 @@ class TestMemoryByClass:
         assert mem.debug.get() is False
 
     def test_dict_overrides_declared_defaults(self):
+        """给了 dict 就是整份默认值 —— 声明里的键不再参与（与文件版同一条规则）。"""
         mem = AppMemory({"timeout": 7, "extra": "x"})
         assert mem.timeout.get() == 7
-        assert mem.app_name.get() == "myapp"     # 没被覆盖的仍然来自声明
+        assert mem.get("all") == {"timeout": 7, "extra": "x"}
         assert mem.get("extra") == "x"
+        with pytest.raises(KeyError):
+            mem.app_name.get()                   # 没给 = 不存在，不是"仍然来自声明"
+
+    def test_dict_merge_with_declared_is_explicit(self):
+        """要保留声明里的键就自己合 —— 没有隐式合并。"""
+        mem = AppMemory({**AppConfigP.DEFAULTS, "timeout": 7})
+        assert mem.timeout.get() == 7
+        assert mem.app_name.get() == "myapp"     # 自己合进来的
 
     def test_no_file_and_interfaces_match(self):
         mem = AppMemory()

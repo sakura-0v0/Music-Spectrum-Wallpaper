@@ -35,10 +35,16 @@ __all__ = ["Config"]
 class Config(ConfigBase):
     """JSON 文件配置（多进程环境下请保持单例）。
 
-    优先级（与代码一致的说法）：``default_config_callback``（仅当
-    ``init_use_callback=True``）> ``default_config`` > 类声明的 ``DEFAULTS``。
-    也就是说：显式传了 ``default_config`` 时，声明里的默认值不参与
-    （要合并请自己合，别指望隐式规则）。
+    **默认值只有一份，按「最高可用层独占」挑**（细则见
+    :meth:`ConfigBase._resolve_default_config`）：
+
+    * 给了 ``default_config_callback`` 且 ``init_use_callback=True`` → 用回调的返回值；
+    * 否则给了 ``default_config``（**空 dict 也算给了**）→ 用这一份；
+    * 都没有 → 用类声明的 ``DEFAULTS``。
+
+    注意这是**独占**：传了 ``default_config`` 时，声明里的默认值**整份不参与**
+    （不是"优先级低一点"，是根本不参与）；要合并请自己合
+    ``{**Keys.DEFAULTS, **你的}``。``ConfigMemory`` 用的是同一条规则。
 
     新版本落盘有延迟，虽然注册了atexit.register，但是强烈建议退出时执行一次 flush()
     显示将落盘。
@@ -47,7 +53,8 @@ class Config(ConfigBase):
         default_config: 静态默认配置（配置里缺的键会自动补上）。
         default_config_callback: 动态默认配置回调，参数是当前配置（仅当
             ``init_use_callback=True`` 时在初始化阶段调用；reset 时总会调用）。
-        init_use_callback: 初始化阶段是否用回调拿默认配置。
+        init_use_callback: 初始化阶段是否用回调拿默认配置。``False`` 时回调层被
+            跳过，退到 ``default_config`` / ``DEFAULTS``。
         save_delay: 延迟落盘的时间（s），避免高频写入文件。设置0则退回立即落盘。
         save_on_exit: 自动在退出时执行落盘。
     """
@@ -75,13 +82,9 @@ class Config(ConfigBase):
             # 用默认值覆盖掉用户原来的配置（数据永久消失，且没有任何提示）。
             self.config = {}
 
-        if self.default_config_callback and init_use_callback:
-            self.default_config = copy.deepcopy(
-                self.default_config_callback(self.config))
-        elif default_config is None:
-            # 深拷贝：类声明里的 list / dict 不能被实例共享，否则一个实例的
-            # 改动会串到同类其它实例（甚至改掉类属性本身）
-            self.default_config = copy.deepcopy(type(self).DEFAULTS or {})
+        # 读完盘之后再挑默认值：回调要看到磁盘上的真实配置（它拿到的就是这份），
+        # 而且「文件里缺哪些键」这件事只有读完之后才知道。
+        self._resolve_default_config(init_use_callback)
 
         changed = False
         for key, value in copy.deepcopy(self.default_config).items():
