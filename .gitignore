@@ -3,3 +3,5 @@
 /build/
 /dist/
 /config_file/
+/config_file/theme.json
+.spec

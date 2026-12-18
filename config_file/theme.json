@@ -279,5 +279,6 @@
             "edit_border_width": 2
         }
     },
-    "color_scheme_auto": true
+    "color_scheme_auto": true,
+    "disabled_alpha": 0.47
 }
