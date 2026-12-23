@@ -1,11 +1,13 @@
 import multiprocessing
 import os
 os.environ["QT_FONT_DPI"] = "96"
+# 项目不靠 BLAS 做多线程并行；OpenBLAS 每个工作线程启动即占 32MB 缓冲，
+# numpy / scipy 各一份，12 线程 CPU 上共 704MB。压到 1 个线程，外部显式设置时仍以外部为准。
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import sys
 import traceback
 from threading import Thread
 
-import numpy as np
 from PySide6.QtWidgets import QApplication
 from xiaoe_ui import resolve_static, WinManager, uninstall_mouse_hook
 from xiaoe_ui import to_china_text
@@ -13,11 +15,8 @@ from xiaoe_ui import to_china_text
 from xiaoe_config_manager import ConfigInChildProcessPipe
 from config_objs import engine, theme_cfg, config_manager, flush_cfgs
 from config_ui.main_win import App
-from driver import SoundDriver
-from fft_process import run_fft_process
 from multiprocess_data_manager import MultiProcessDataManager, kill_process
 from pl_manager import PlManager
-from show import Show
 from xiaoe_ui import run_in_main_block
 
 class Main:
@@ -129,6 +128,9 @@ def run_sound(
         left_volume_value,
         right_volume_value,
 ):
+    from driver import SoundDriver
+    from fft_process import run_fft_process
+
     # 在子进程中创建管道B
     config = ConfigInChildProcessPipe(*config_queues)
 
@@ -162,6 +164,8 @@ def run_show(
     *args,
     data_pipe,
 ):
+    from show import Show
+
     # 在子进程中创建管道B
     config = ConfigInChildProcessPipe(*config_queues)
     load_app_skin()
@@ -188,6 +192,7 @@ def run_show(
 
 
 def show_updater(data_pipe, show_win):
+    import numpy as np
     print('starting show thread')
     try:
         while True:
